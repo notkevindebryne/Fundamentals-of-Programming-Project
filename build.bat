@@ -1,2 +1,3 @@
 @echo off
-g++ *.cpp -o "Caro game.exe"
+rem -lwinmm: them thu vien am thanh cua Windows (PlaySound, mciSendString)
+g++ *.cpp -o "Caro game.exe" -lwinmm

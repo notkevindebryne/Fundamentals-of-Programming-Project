@@ -3,3 +3,12 @@ x64/
 *.exe
 *.pdb
 *.user
+
+# File sinh ra khi choi (khong dua len Git)
+save*.txt
+stats.txt
+settings.txt
+
+# Nhac nen co ban quyen: khong dua len Git
+music/*.mp3
+music/*.wav
