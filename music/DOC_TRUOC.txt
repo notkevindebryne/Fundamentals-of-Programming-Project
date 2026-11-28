@@ -1,0 +1,10 @@
+THU MUC NHAC NEN
+================
+Chep file nhac nen vao thu muc nay va dat ten:   bgm.mp3
+(hoac bgm.wav)
+
+Game se tu phat lap lai bai nhac nay. Bat/tat va chinh am luong trong Setting
+(muc Sound va Volume).
+
+Luu y: bai hat co ban quyen thi chi dung tren may cua ban,
+KHONG day file nhac len GitHub (file .gitignore da chan san music/*.mp3).
