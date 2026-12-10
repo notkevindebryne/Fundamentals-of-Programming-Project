@@ -1,323 +1,722 @@
-#include "config.h"
+﻿#include "Bot.h"
+#include <cstring>
+#include <cstdlib>
+#include <thread>
+#include <atomic>
 
-// ==================================================================
-//                         BOT CHƠI CARO
-// ==================================================================
-// Bot cầm quân O (-1), người chơi cầm quân X (1) và luôn đi trước.
-//
-// Ý TƯỞNG CHUNG: "chấm điểm" từng ô trống. Ô nào càng giúp mình nối dài
-// hàng (tấn công) hoặc càng chặn được hàng của đối thủ (phòng thủ) thì
-// càng nhiều điểm.
-//
-//  - DỄ     : 50% đánh ô điểm cao nhất, 50% đánh bừa một ô cạnh quân cờ.
-//  - THƯỜNG : luôn đánh ô điểm cao nhất (chỉ nhìn 1 nước).
-//  - KHÓ    : "nghĩ trước" 4 nước (Bot - Người - Bot - Người) bằng thuật toán
-//             Minimax + cắt tỉa Alpha-Beta, rồi chọn nước tốt nhất.
-//
-// Các hàm có chữ "static" phía trước chỉ dùng được bên trong file này
-// (giống "đồ dùng riêng" của Bot), các file khác không thấy và không gọi được.
-// ==================================================================
+// =========================================================================
+// BOT CHẠY TRÊN LUỒNG RIÊNG
+// Bot tìm kiếm trên một BẢN SAO của bàn cờ (gBotBoard) để luồng vẽ không
+// bao giờ thấy các quân "thử" mà thuật toán đặt tạm trong lúc tìm kiếm.
+// =========================================================================
+static _point gBotBoard[MAX_BOARD][MAX_BOARD];
+static int gDiff = 1;
+static std::atomic<bool> gCancel(false);
+static std::atomic<bool> gDone(false);
+static std::thread gWorker;
+static int gResultR = -1, gResultC = -1;
 
-static const int BOT = -1;     // Quân của Bot
-static const int HUMAN = 1;    // Quân của người chơi
+// forWho = -1: tìm nước cho O (Bot). forWho = 1: tìm nước cho X (đảo màu quân)
+static void SnapshotBoard(int forWho) {
+    for (int i = 0; i < MAX_BOARD; i++)
+        for (int j = 0; j < MAX_BOARD; j++) {
+            gBotBoard[i][j] = _a[i][j];
+            if (forWho == 1) gBotBoard[i][j].c = -gBotBoard[i][j].c;
+        }
+}
 
-static const long long WIN = 100000000;   // Điểm của một nước thắng ngay
-static const long long INF = 1000000000;  // "Vô cực" dùng trong Minimax
+// Từ đây trở xuống mọi truy cập "_a" của thuật toán đều đi vào bản sao
+#define _a gBotBoard
 
-// 4 hướng: ngang, dọc, chéo chính, chéo phụ (giống testboard trong Model.cpp)
-static const int DR[4] = { 0, 1, 1, 1 };
-static const int DC[4] = { 1, 0, 1, -1 };
+static const int BOT = -1;        // Quân của Bot là O (-1)
+static const int HUMAN = 1;       // Quân của Người là X (1)
+static const int WIN_COUNT = 5;
+static const int MAX_MOVES = MAX_BOARD * MAX_BOARD;
 
-// Bản sao bàn cờ để Bot "đánh thử" mà không làm thay đổi bàn cờ thật _a
-static int g[boardsize][boardsize];
+static const int DI[4] = { 0, 1, 1, 1 };
+static const int DJ[4] = { 1, 0, 1, -1 };
 
-// Một nước đi: vị trí (r, c) và điểm của nó
-struct Move {
-	int r, c;
-	long long score;
+static bool InBoard(int r, int c) {
+    return r >= 0 && r < boardsize && c >= 0 && c < boardsize;
+}
+
+static bool IsBlocked(int r, int c, int who) {
+    return !InBoard(r, c) || (_a[r][c].c == -who);
+}
+
+static bool WouldWin(int r, int c, int who) {
+    if (!InBoard(r, c) || _a[r][c].c != 0) return false;
+    _a[r][c].c = who;
+    bool win = false;
+    for (int d = 0; d < 4; d++) {
+        int count = 1;
+        int h1 = 1;
+        while (InBoard(r - h1 * DI[d], c - h1 * DJ[d]) && _a[r - h1 * DI[d]][c - h1 * DJ[d]].c == who) {
+            count++;
+            h1++;
+        }
+        int h2 = 1;
+        while (InBoard(r + h2 * DI[d], c + h2 * DJ[d]) && _a[r + h2 * DI[d]][c + h2 * DJ[d]].c == who) {
+            count++;
+            h2++;
+        }
+        if (count >= 5) {
+            if (_block2ends) {
+                bool headBlocked = IsBlocked(r - h1 * DI[d], c - h1 * DJ[d], who);
+                bool tailBlocked = IsBlocked(r + h2 * DI[d], c + h2 * DJ[d], who);
+                if (headBlocked && tailBlocked) continue;
+            }
+            win = true;
+            break;
+        }
+    }
+    _a[r][c].c = 0;
+    return win;
+}
+
+static int ForkScore(int r, int c, int who) {
+    if (!InBoard(r, c) || _a[r][c].c != 0) return 0;
+    int total = 0;
+    for (int d = 0; d < 4; d++) {
+        for (int offset = 0; offset < WIN_COUNT; offset++) {
+            int si = r - DI[d] * offset;
+            int sj = c - DJ[d] * offset;
+            int ei = si + DI[d] * (WIN_COUNT - 1);
+            int ej = sj + DJ[d] * (WIN_COUNT - 1);
+            if (!InBoard(si, sj) || !InBoard(ei, ej)) continue;
+
+            int nWho = 0, nOpp = 0;
+            for (int k = 0; k < WIN_COUNT; k++) {
+                int cell = _a[si + DI[d] * k][sj + DJ[d] * k].c;
+                if (cell == who) nWho++;
+                else if (cell == -who) nOpp++;
+            }
+            if (nOpp == 0) {
+                if (nWho == 4) total += 100000;
+                else if (nWho == 3) total += 5000;
+                else if (nWho == 2) total += 500;
+                else if (nWho == 1) total += 50;
+            }
+        }
+    }
+    return total;
+}
+
+static int CellScore(int r, int c, int who) {
+    return ForkScore(r, c, who);
+}
+
+static bool NearStone(int r, int c, int dist) {
+    for (int dr = -dist; dr <= dist; dr++) {
+        for (int dc = -dist; dc <= dist; dc++) {
+            if (dr == 0 && dc == 0) continue;
+            int nr = r + dr, nc = c + dc;
+            if (InBoard(nr, nc) && _a[nr][nc].c != 0) return true;
+        }
+    }
+    return false;
+}
+
+// =========================================================================
+// BOT CHO LUẬT CHẶN 2 ĐẦU (Negamax + Alpha-Beta + Defenders)
+// =========================================================================
+namespace Block2 {
+    const int ME = BOT;      // -1
+    const int OPP = HUMAN;   // 1
+
+    const int WIN_SCORE = 1000000;
+    const int INF_SCORE = 2000000;
+    const int WINDOW_SCORE[6] = { 0, 10, 100, 1000, 10000, 100000 };
+    const int MAX_CAND = 12;
+
+    const int EASY_DEPTH = 1, EASY_MS = 50;
+    const int NORMAL_DEPTH = 3, NORMAL_MS = 300;
+    const int HARD_DEPTH = 12, HARD_MS = 1800;
+
+    int gEval = 0;
+    int gNear[MAX_BOARD][MAX_BOARD];
+    unsigned long long gDeadline = 0;
+    bool gTimeUp = false;
+    unsigned long gNodes = 0;
+    int gRootI = -1, gRootJ = -1;
+    int gHintI = -1, gHintJ = -1;
+    int gLastDepth = 0;
+
+    int EvalWindow(int i, int j, int di, int dj) {
+        int nMe = 0, nOpp = 0;
+        for (int k = 0; k < WIN_COUNT; k++) {
+            int c = _a[i + di * k][j + dj * k].c;
+            if (c == ME) nMe++;
+            else if (c == OPP) nOpp++;
+        }
+        if ((nMe > 0 && nOpp > 0) || (nMe == 0 && nOpp == 0)) return 0;
+
+        int who = (nMe > 0) ? ME : OPP;
+        if (_block2ends) {
+            bool b1 = IsBlocked(i - di, j - dj, who);
+            bool b2 = IsBlocked(i + di * WIN_COUNT, j + dj * WIN_COUNT, who);
+            if (b1 && b2) return 0;
+        }
+        if (nMe > 0) return WINDOW_SCORE[nMe];
+        return -WINDOW_SCORE[nOpp] * 11 / 10;
+    }
+
+    int EvalBoard() {
+        int total = 0;
+        for (int i = 0; i < boardsize; i++)
+            for (int j = 0; j < boardsize; j++)
+                for (int d = 0; d < 4; d++) {
+                    int ei = i + DI[d] * (WIN_COUNT - 1);
+                    int ej = j + DJ[d] * (WIN_COUNT - 1);
+                    if (!InBoard(ei, ej)) continue;
+                    total += EvalWindow(i, j, DI[d], DJ[d]);
+                }
+        return total;
+    }
+
+    int WindowsAround(int i, int j) {
+        int total = 0;
+        for (int d = 0; d < 4; d++)
+            for (int t = -1; t <= WIN_COUNT; t++) {
+                int si = i - DI[d] * t, sj = j - DJ[d] * t;
+                int ei = si + DI[d] * (WIN_COUNT - 1), ej = sj + DJ[d] * (WIN_COUNT - 1);
+                if (!InBoard(si, sj) || !InBoard(ei, ej)) continue;
+                total += EvalWindow(si, sj, DI[d], DJ[d]);
+            }
+        return total;
+    }
+
+    void AddNear(int i, int j, int delta) {
+        for (int a = -2; a <= 2; a++)
+            for (int b = -2; b <= 2; b++)
+                if (InBoard(i + a, j + b)) gNear[i + a][j + b] += delta;
+    }
+
+    void SearchPut(int i, int j, int who) {
+        int before = WindowsAround(i, j);
+        _a[i][j].c = who;
+        gEval += WindowsAround(i, j) - before;
+        AddNear(i, j, +1);
+    }
+
+    void SearchRemove(int i, int j) {
+        int before = WindowsAround(i, j);
+        _a[i][j].c = 0;
+        gEval += WindowsAround(i, j) - before;
+        AddNear(i, j, -1);
+    }
+
+    struct Cand { int i, j, order; bool win, oppWin; };
+
+    void SortCands(Cand* c, int n) {
+        for (int a = 1; a < n; a++) {
+            Cand t = c[a];
+            int b = a - 1;
+            while (b >= 0 && c[b].order < t.order) { c[b + 1] = c[b]; b--; }
+            c[b + 1] = t;
+        }
+    }
+
+    int Gen(Cand* out, int who, int hintI, int hintJ) {
+        int n = 0;
+        for (int i = 0; i < boardsize; i++)
+            for (int j = 0; j < boardsize; j++) {
+                if (_a[i][j].c != 0 || gNear[i][j] == 0) continue;
+                Cand& c = out[n++];
+                c.i = i;
+                c.j = j;
+                c.win = WouldWin(i, j, who);
+                c.oppWin = WouldWin(i, j, -who);
+                c.order = ForkScore(i, j, who) + ForkScore(i, j, -who);
+                if (c.win) c.order += 100000000;
+                else if (c.oppWin) c.order += 50000000;
+                else if (i == hintI && j == hintJ) c.order += 10000000;
+            }
+        SortCands(out, n);
+        return n;
+    }
+
+    int Defenders(Cand* out, const int* wi, const int* wj, int wn, int who) {
+        bool mark[MAX_BOARD][MAX_BOARD] = {};
+        int n = 0;
+        for (int w = 0; w < wn; w++)
+            for (int d = 0; d < 4; d++)
+                for (int s = -WIN_COUNT; s <= WIN_COUNT; s++) {
+                    int a = wi[w] + DI[d] * s, b = wj[w] + DJ[d] * s;
+                    if (!InBoard(a, b) || _a[a][b].c != 0 || mark[a][b]) continue;
+                    mark[a][b] = true;
+
+                    _a[a][b].c = who;
+                    bool ok = true;
+                    for (int x = 0; x < wn && ok; x++)
+                        if (_a[wi[x]][wj[x]].c == 0 && WouldWin(wi[x], wj[x], -who)) ok = false;
+                    _a[a][b].c = 0;
+
+                    if (ok) {
+                        out[n].i = a;
+                        out[n].j = b;
+                        out[n].win = out[n].oppWin = false;
+                        out[n].order = ForkScore(a, b, who) + ForkScore(a, b, -who);
+                        n++;
+                    }
+                }
+        SortCands(out, n);
+        return n;
+    }
+
+    int Search(int depth, int alpha, int beta, int who, int ply) {
+        if ((++gNodes & 1023) == 0 && (gCancel || (unsigned long long)(GetTime() * 1000) > gDeadline)) gTimeUp = true;
+        if (gTimeUp) return 0;
+        if (depth <= 0) return (who == ME) ? gEval : -gEval;
+
+        Cand cand[MAX_MOVES];
+        int n = Gen(cand, who, ply == 0 ? gHintI : -1, ply == 0 ? gHintJ : -1);
+        if (n == 0) return 0;
+
+        if (cand[0].win) return WIN_SCORE - ply - 1;
+
+        int wi[16], wj[16], wn = 0;
+        for (int k = 0; k < n && wn < 16; k++)
+            if (cand[k].oppWin) { wi[wn] = cand[k].i; wj[wn] = cand[k].j; wn++; }
+
+        int ext = 0;
+        if (wn > 0) {
+            n = Defenders(cand, wi, wj, wn, who);
+            if (n == 0) return -(WIN_SCORE - ply - 2);
+            ext = 1;
+        }
+        else if (n > MAX_CAND) n = MAX_CAND;
+
+        int best = -INF_SCORE;
+        for (int k = 0; k < n; k++) {
+            int i = cand[k].i, j = cand[k].j;
+            SearchPut(i, j, who);
+            int s = -Search(depth - 1 + ext, -beta, -alpha, -who, ply + 1);
+            SearchRemove(i, j);
+            if (gTimeUp) return 0;
+
+            if (s > best) {
+                best = s;
+                if (ply == 0) { gRootI = i; gRootJ = j; }
+            }
+            if (best > alpha) alpha = best;
+            if (alpha >= beta) break;
+        }
+        return best;
+    }
+
+    void ChooseMove(int maxDepth, int ms, bool sloppy, int* bi, int* bj) {
+        int countStones = 0, firstI = -1, firstJ = -1;
+        for (int i = 0; i < boardsize; i++)
+            for (int j = 0; j < boardsize; j++)
+                if (_a[i][j].c != 0) {
+                    countStones++;
+                    if (_a[i][j].c == OPP) { firstI = i; firstJ = j; }
+                }
+
+        if (countStones == 1 && firstI != -1) {
+            int ci[8], cj[8], cn = 0;
+            for (int a = -1; a <= 1; a++)
+                for (int b = -1; b <= 1; b++) {
+                    int ni = firstI + a, nj = firstJ + b;
+                    if ((a != 0 || b != 0) && InBoard(ni, nj) && _a[ni][nj].c == 0) {
+                        ci[cn] = ni; cj[cn] = nj; cn++;
+                    }
+                }
+            if (cn > 0) { int r = rand() % cn; *bi = ci[r]; *bj = cj[r]; return; }
+        }
+
+        gEval = EvalBoard();
+        memset(gNear, 0, sizeof(gNear));
+        for (int i = 0; i < boardsize; i++)
+            for (int j = 0; j < boardsize; j++)
+                if (_a[i][j].c != 0) AddNear(i, j, +1);
+
+        Cand cand[MAX_MOVES];
+        int n = Gen(cand, ME, -1, -1);
+        if (n == 0) {
+            *bi = boardsize / 2;
+            *bj = boardsize / 2;
+            gLastDepth = 0;
+            return;
+        }
+        *bi = cand[0].i;
+        *bj = cand[0].j;
+        gLastDepth = 0;
+
+        if (sloppy && rand() % 100 < 30) {
+            int r = rand() % n;
+            *bi = cand[r].i;
+            *bj = cand[r].j;
+            return;
+        }
+        if (cand[0].win) return;
+
+        gDeadline = (unsigned long long)(GetTime() * 1000) + (unsigned long long)ms;
+        gTimeUp = false;
+        gNodes = 0;
+        gHintI = gHintJ = -1;
+        for (int depth = 1; depth <= maxDepth; depth++) {
+            gRootI = gRootJ = -1;
+            int s = Search(depth, -INF_SCORE, INF_SCORE, ME, 0);
+            if (gTimeUp) break;
+            if (gRootI >= 0) {
+                *bi = gRootI; *bj = gRootJ;
+                gHintI = gRootI; gHintJ = gRootJ;
+                gLastDepth = depth;
+            }
+            if (s > WIN_SCORE - 1000 || s < -WIN_SCORE + 1000) break;
+        }
+    }
+
+    void Choose(int* bi, int* bj) {
+        if (gDiff == 0)      ChooseMove(EASY_DEPTH, EASY_MS, true, bi, bj);
+        else if (gDiff == 1) ChooseMove(NORMAL_DEPTH, NORMAL_MS, false, bi, bj);
+        else                    ChooseMove(HARD_DEPTH, HARD_MS, false, bi, bj);
+    }
+}
+
+// =========================================================================
+// BOT CHO LUẬT TỰ DO (Zobrist Hash + Bảng chuyển vị Transposition Table)
+// =========================================================================
+typedef unsigned long long u64;
+
+static const int WIN_SCORE_STD = 1000000;
+static const int INF_SCORE_STD = 2000000;
+static const int FIVE_SCORE_STD = 100000;
+static const int WINDOW_SCORE_STD[6] = { 0, 10, 100, 1000, 10000, 100000 };
+static const int MAX_CAND_STD = 12;
+
+static const int NORMAL_DEPTH_STD = 3, NORMAL_MS_STD = 300;
+static const int HARD_DEPTH_STD = 12, HARD_MS_STD = 1800;
+
+static u64 gZobrist[MAX_BOARD][MAX_BOARD][2];
+static u64 gHash = 0;
+static int gEvalStd = 0;
+static int gNearStd[MAX_BOARD][MAX_BOARD];
+
+static unsigned long long gDeadlineStd = 0;
+static bool gTimeUpStd = false;
+static unsigned long gNodesStd = 0;
+static int gRootIStd = -1, gRootJStd = -1;
+
+enum { TT_EXACT = 0, TT_LOWER, TT_UPPER };
+struct TTEntry {
+    u64   key;
+    int   score;
+    short depth;
+    short move;
+    char  flag;
 };
+static const int TT_SIZE = 1 << 18;
+static TTEntry gTT[TT_SIZE];
 
-// Kiểm tra (r, c) có nằm trong bàn cờ không
-static bool inside(int r, int c) {
-	return r >= 0 && r < boardsize && c >= 0 && c < boardsize;
+static u64 Rand64() {
+    static u64 x = 88172645463325252ULL;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    return x;
 }
 
-// ------------------------------------------------------------------
-// Thông tin một "đường" đi qua ô (r, c) theo một hướng, giả sử đặt quân p vào (r, c)
-// ------------------------------------------------------------------
-struct LineInfo {
-	int count;            // Số quân p liên tiếp (tính cả ô (r, c))
-	int openEnds;         // Số đầu còn trống (0, 1 hoặc 2)
-	bool bothOpponent;    // Cả 2 đầu đều là quân đối thủ (dùng cho luật chặn 2 đầu)
-};
-
-static LineInfo scanline(int r, int c, int k, int p) {
-	LineInfo info = { 1, 0, false };
-	int opponentEnds = 0;
-	// s = -1: đi ngược hướng; s = +1: đi xuôi hướng
-	for (int s = -1; s <= 1; s += 2) {
-		int rr = r + s * DR[k];
-		int cc = c + s * DC[k];
-		while (inside(rr, cc) && g[rr][cc] == p) {   // Đếm quân cùng màu liên tiếp
-			info.count++;
-			rr += s * DR[k];
-			cc += s * DC[k];
-		}
-		if (inside(rr, cc)) {
-			if (g[rr][cc] == 0) info.openEnds++;   // Đầu này còn trống
-			else opponentEnds++;                    // Đầu này bị quân địch chặn
-		}
-		// Ra khỏi bàn cờ: đầu bị chặn bởi mép bàn (không phải quân địch)
-	}
-	info.bothOpponent = (opponentEnds == 2);
-	return info;
+static void InitZobrist() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    for (int i = 0; i < MAX_BOARD; i++)
+        for (int j = 0; j < MAX_BOARD; j++) {
+            gZobrist[i][j][0] = Rand64();
+            gZobrist[i][j][1] = Rand64();
+        }
 }
 
-/**
- * @brief Đặt quân p vào (r, c) thì có thắng ngay không?
- * - Luật giống hệt testboard(): 6 quân trở lên luôn thắng; đúng 5 quân thì thắng,
- *   trừ khi bật luật chặn 2 đầu và cả 2 đầu đều là quân địch.
- */
-static bool iswin(int r, int c, int p) {
-	for (int k = 0; k < 4; k++) {
-		LineInfo info = scanline(r, c, k, p);
-		if (info.count >= 6) return true;
-		if (info.count == 5 && !(_block2ends && info.bothOpponent)) return true;
-	}
-	return false;
+static int EvalWindowStd(int i, int j, int di, int dj) {
+    int nBot = 0, nHum = 0;
+    for (int k = 0; k < WIN_COUNT; k++) {
+        int c = _a[i + di * k][j + dj * k].c;
+        if (c == BOT) nBot++;
+        else if (c == HUMAN) nHum++;
+    }
+    if (nBot > 0 && nHum > 0) return 0;
+    if (nBot > 0) return WINDOW_SCORE_STD[nBot];
+    if (nHum > 0) return -WINDOW_SCORE_STD[nHum] * 11 / 10;
+    return 0;
 }
 
-/**
- * @brief Bảng điểm cho một hàng: càng dài và càng thoáng 2 đầu thì càng nguy hiểm.
- * - "Mở 2 đầu" (openEnds = 2) nguy hiểm hơn nhiều so với "mở 1 đầu",
- *   vì đối thủ không thể chặn cả 2 đầu cùng lúc.
- * - Bị chặn cả 2 đầu (openEnds = 0) thì không còn giá trị.
- */
-static long long shapescore(int count, int openEnds) {
-	if (openEnds == 0) return 0;
-	if (count >= 5) return 1000000;
-	if (count == 4) return openEnds == 2 ? 100000 : 10000;
-	if (count == 3) return openEnds == 2 ? 5000 : 500;
-	if (count == 2) return openEnds == 2 ? 300 : 50;
-	return openEnds == 2 ? 10 : 1;
+static int EvalBoardStd() {
+    int total = 0;
+    for (int i = 0; i < boardsize; i++)
+        for (int j = 0; j < boardsize; j++)
+            for (int d = 0; d < 4; d++) {
+                int ei = i + DI[d] * (WIN_COUNT - 1);
+                int ej = j + DJ[d] * (WIN_COUNT - 1);
+                if (!InBoard(ei, ej)) continue;
+                total += EvalWindowStd(i, j, DI[d], DJ[d]);
+            }
+    return total;
 }
 
-/**
- * @brief Điểm của ô (r, c) nếu đặt quân p vào đó (cộng điểm cả 4 hướng).
- */
-static long long cellscore(int r, int c, int p) {
-	if (iswin(r, c, p)) return WIN;
-	long long total = 0;
-	for (int k = 0; k < 4; k++) {
-		LineInfo info = scanline(r, c, k, p);
-		total += shapescore(info.count, info.openEnds);
-	}
-	return total;
+static int WindowsAroundStd(int i, int j) {
+    int total = 0;
+    for (int d = 0; d < 4; d++)
+        for (int k = 0; k < WIN_COUNT; k++) {
+            int si = i - DI[d] * k, sj = j - DJ[d] * k;
+            int ei = si + DI[d] * (WIN_COUNT - 1), ej = sj + DJ[d] * (WIN_COUNT - 1);
+            if (!InBoard(si, sj) || !InBoard(ei, ej)) continue;
+            total += EvalWindowStd(si, sj, DI[d], DJ[d]);
+        }
+    return total;
 }
 
-/**
- * @brief Điểm của nước đi (r, c) với người đang tới lượt là p.
- * - Tấn công: cellscore(r, c, p), tức đặt quân mình vào đây thì hàng mình mạnh cỡ nào.
- * - Phòng thủ: cellscore(r, c, -p), tức nếu đối thủ đặt vào đây thì họ mạnh cỡ nào (chiếm trước để chặn).
- * - Tấn công nhân 11, phòng thủ nhân 10, nên khi hai bên ngang nhau thì ưu tiên tấn công.
- *   Ví dụ: mình thắng ngay (11 x WIN) được ưu tiên hơn chặn đối thủ thắng (10 x WIN).
- */
-static long long movescore(int r, int c, int p) {
-	return cellscore(r, c, p) * 11 + cellscore(r, c, -p) * 10;
+static void AddNearStd(int i, int j, int delta) {
+    for (int a = -2; a <= 2; a++)
+        for (int b = -2; b <= 2; b++)
+            if (InBoard(i + a, j + b)) gNearStd[i + a][j + b] += delta;
 }
 
-/**
- * @brief Lấy danh sách ô trống "đáng xét": các ô cách quân cờ đã có tối đa dist ô.
- * - Không cần xét những ô ở xa, vì đánh vào đó gần như vô ích. Nhờ vậy Bot chạy nhanh hơn nhiều.
- * - Bàn cờ còn trống thì trả về ô giữa bàn.
- */
-static vector<Move> candidates(int dist) {
-	vector<Move> list;
-	bool hasStone = false;
-	for (int r = 0; r < boardsize; r++) {
-		for (int c = 0; c < boardsize; c++) {
-			if (g[r][c] != 0) { hasStone = true; continue; }
-			// [SỬA] Không đặt tên biến là "near": windows.h có macro near (rỗng) nên
-			// "bool near = false;" bị biến thành "bool = false;" -> lỗi C2513.
-			bool isNear = false;
-			for (int dr = -dist; dr <= dist && !isNear; dr++)
-				for (int dc = -dist; dc <= dist && !isNear; dc++)
-					if (inside(r + dr, c + dc) && g[r + dr][c + dc] != 0)
-						isNear = true;
-			if (isNear) list.push_back({ r, c, 0 });
-		}
-	}
-	if (!hasStone) list.push_back({ boardsize / 2, boardsize / 2, 0 });
-	return list;
+static void SearchPutStd(int i, int j, int who) {
+    int before = WindowsAroundStd(i, j);
+    _a[i][j].c = who;
+    gHash ^= gZobrist[i][j][who == BOT ? 1 : 0];
+    gEvalStd += WindowsAroundStd(i, j) - before;
+    AddNearStd(i, j, +1);
 }
 
-/**
- * @brief Lấy các nước đi đã chấm điểm và xếp từ tốt đến kém, giữ lại tối đa limit nước.
- */
-static vector<Move> orderedmoves(int p, int limit) {
-	vector<Move> list = candidates(2);
-	for (auto& m : list)
-		m.score = movescore(m.r, m.c, p);
-	sort(list.begin(), list.end(), [](const Move& a, const Move& b) {
-		return a.score > b.score;   // Điểm cao xếp trước
-	});
-	if ((int)list.size() > limit) list.resize(limit);
-	return list;
+static void SearchRemoveStd(int i, int j) {
+    int who = _a[i][j].c;
+    int before = WindowsAroundStd(i, j);
+    _a[i][j].c = 0;
+    gHash ^= gZobrist[i][j][who == BOT ? 1 : 0];
+    gEvalStd += WindowsAroundStd(i, j) - before;
+    AddNearStd(i, j, -1);
 }
 
-/**
- * @brief Đánh giá cả bàn cờ theo góc nhìn của Bot: số dương là Bot đang lợi, số âm là người chơi đang lợi.
- * - Duyệt từng "hàng quân liên tiếp" (chỉ tính từ quân đầu tiên của hàng để khỏi đếm trùng),
- *   tra bảng shapescore rồi cộng (quân Bot) hoặc trừ (quân người).
- */
-static long long evaluateboard() {
-	long long total = 0;
-	for (int r = 0; r < boardsize; r++) {
-		for (int c = 0; c < boardsize; c++) {
-			int p = g[r][c];
-			if (p == 0) continue;
-			for (int k = 0; k < 4; k++) {
-				int pr = r - DR[k], pc = c - DC[k];
-				if (inside(pr, pc) && g[pr][pc] == p) continue;   // Không phải quân đầu hàng
+struct CandStd { int i, j, atk, def, order; };
 
-				int count = 0, rr = r, cc = c;
-				while (inside(rr, cc) && g[rr][cc] == p) {
-					count++;
-					rr += DR[k];
-					cc += DC[k];
-				}
-				int openEnds = 0;
-				if (inside(pr, pc) && g[pr][pc] == 0) openEnds++;
-				if (inside(rr, cc) && g[rr][cc] == 0) openEnds++;
+static int GenCandidatesStd(CandStd* out, int who, int ttMove) {
+    int n = 0;
+    for (int i = 0; i < boardsize; i++)
+        for (int j = 0; j < boardsize; j++) {
+            if (_a[i][j].c != 0 || gNearStd[i][j] == 0) continue;
+            CandStd& c = out[n++];
+            c.i = i;
+            c.j = j;
+            c.atk = ForkScore(i, j, who);
+            c.def = ForkScore(i, j, -who);
+            c.order = c.atk + c.def;
+            if (c.atk >= FIVE_SCORE_STD) c.order += 100000000;
+            else if (c.def >= FIVE_SCORE_STD) c.order += 50000000;
+            else if (i * boardsize + j == ttMove) c.order += 10000000;
+        }
 
-				long long s = shapescore(count, openEnds);
-				total += (p == BOT) ? s : -s;
-			}
-		}
-	}
-	return total;
+    for (int a = 1; a < n; a++) {
+        CandStd t = out[a];
+        int b = a - 1;
+        while (b >= 0 && out[b].order < t.order) { out[b + 1] = out[b]; b--; }
+        out[b + 1] = t;
+    }
+    return n;
 }
 
-/**
- * @brief Thuật toán Minimax có cắt tỉa Alpha-Beta.
- * - Minimax: Bot (MAX) chọn nước làm điểm LỚN nhất; người chơi (MIN) được giả sử
- *   cũng chơi giỏi nhất, tức chọn nước làm điểm NHỎ nhất. Hai bên thay phiên "đánh thử" trên bảng g.
- * - Alpha-Beta: alpha là điểm tốt nhất Bot chắc chắn đạt được, beta là điểm tốt nhất người chơi
- *   chắc chắn đạt được. Khi alpha >= beta thì nhánh đang xét chắc chắn không được chọn,
- *   nên bỏ qua luôn ("cắt tỉa"). Kết quả không đổi, nhưng nhanh hơn rất nhiều.
- *
- * @param depth Số nước còn được nghĩ tiếp
- * @param player Người tới lượt (BOT hoặc HUMAN)
- * @param ply Đang ở nước thứ mấy tính từ hiện tại (thắng càng sớm càng được nhiều điểm)
- */
-static long long alphabeta(int depth, long long alpha, long long beta, int player, int ply) {
-	if (depth == 0) return evaluateboard();
+static int SearchStd(int depth, int alpha, int beta, int who, int ply) {
+    if ((++gNodesStd & 2047) == 0 && (gCancel || (unsigned long long)(GetTime() * 1000) > gDeadlineStd)) gTimeUpStd = true;
+    if (gTimeUpStd) return 0;
 
-	vector<Move> moves = orderedmoves(player, 8);
-	if (moves.empty()) return 0;   // Hết chỗ đánh: hòa
+    if (depth <= 0) return (who == BOT) ? gEvalStd : -gEvalStd;
 
-	long long best = (player == BOT) ? -INF : INF;
-	for (auto& m : moves) {
-		long long value;
-		if (iswin(m.r, m.c, player)) {
-			value = (player == BOT) ? (WIN - ply) : -(WIN - ply);   // Thắng ngay, không cần nghĩ tiếp
-		}
-		else {
-			g[m.r][m.c] = player;                                    // Đánh thử
-			value = alphabeta(depth - 1, alpha, beta, -player, ply + 1);
-			g[m.r][m.c] = 0;                                         // Gỡ nước đánh thử
-		}
+    int alphaOrig = alpha;
+    int ttMove = -1;
+    TTEntry& e = gTT[gHash & (TT_SIZE - 1)];
+    if (e.key == gHash) {
+        ttMove = e.move;
+        if (ply > 0 && e.depth >= depth) {
+            if (e.flag == TT_EXACT) return e.score;
+            if (e.flag == TT_LOWER) { if (e.score > alpha) alpha = e.score; }
+            else { if (e.score < beta) beta = e.score; }
+            if (alpha >= beta) return e.score;
+        }
+    }
 
-		if (player == BOT) {
-			best = std::max(best, value);
-			alpha = std::max(alpha, best);
-		}
-		else {
-			best = std::min(best, value);
-			beta = std::min(beta, best);
-		}
-		if (alpha >= beta) break;   // Cắt tỉa
-	}
-	return best;
+    CandStd cand[MAX_MOVES];
+    int n = GenCandidatesStd(cand, who, ttMove);
+    if (n == 0) return 0;
+
+    if (cand[0].atk >= FIVE_SCORE_STD) return WIN_SCORE_STD - ply - 1;
+    int ext = 0;
+    if (cand[0].def >= FIVE_SCORE_STD) {
+        if (n >= 2 && cand[1].def >= FIVE_SCORE_STD)
+            return -(WIN_SCORE_STD - ply - 2);
+        n = 1;
+        ext = 1;
+    }
+    else if (n > MAX_CAND_STD) n = MAX_CAND_STD;
+
+    int best = -INF_SCORE_STD, bestMove = -1;
+    for (int k = 0; k < n; k++) {
+        int i = cand[k].i, j = cand[k].j;
+        SearchPutStd(i, j, who);
+        int s = -SearchStd(depth - 1 + ext, -beta, -alpha, -who, ply + 1);
+        SearchRemoveStd(i, j);
+        if (gTimeUpStd) return 0;
+
+        if (s > best) {
+            best = s;
+            bestMove = i * boardsize + j;
+            if (ply == 0) { gRootIStd = i; gRootJStd = j; }
+        }
+        if (best > alpha) alpha = best;
+        if (alpha >= beta) break;
+    }
+
+    e.key = gHash;
+    e.score = best;
+    e.depth = (short)depth;
+    e.move = (short)bestMove;
+    e.flag = (best <= alphaOrig) ? TT_UPPER : (best >= beta ? TT_LOWER : TT_EXACT);
+    return best;
 }
 
-// ---------------------- 3 MỨC ĐỘ ----------------------
+static void ChooseBotMoveStd(int maxDepth, int ms, int* bi, int* bj) {
+    InitZobrist();
 
-// Mức THƯỜNG: chọn ô điểm cao nhất; nếu nhiều ô bằng điểm nhau thì chọn ngẫu nhiên một ô
-static Move mediummove() {
-	vector<Move> list = candidates(2);
-	long long bestScore = -1;
-	vector<Move> bests;
-	for (auto& m : list) {
-		m.score = movescore(m.r, m.c, BOT);
-		if (m.score > bestScore) {
-			bestScore = m.score;
-			bests.clear();
-		}
-		if (m.score == bestScore) bests.push_back(m);
-	}
-	return bests[rand() % bests.size()];
+    gHash = 0;
+    gEvalStd = EvalBoardStd();
+    memset(gNearStd, 0, sizeof(gNearStd));
+    memset(gTT, 0, sizeof(gTT));
+    for (int i = 0; i < boardsize; i++)
+        for (int j = 0; j < boardsize; j++)
+            if (_a[i][j].c != 0) {
+                gHash ^= gZobrist[i][j][_a[i][j].c == BOT ? 1 : 0];
+                AddNearStd(i, j, +1);
+            }
+
+    CandStd cand[MAX_MOVES];
+    int n = GenCandidatesStd(cand, BOT, -1);
+    if (n == 0) {
+        *bi = boardsize / 2;
+        *bj = boardsize / 2;
+        return;
+    }
+    *bi = cand[0].i;
+    *bj = cand[0].j;
+    if (cand[0].atk >= FIVE_SCORE_STD || cand[0].def >= FIVE_SCORE_STD) return;
+
+    gDeadlineStd = (unsigned long long)(GetTime() * 1000) + (unsigned long long)ms;
+    gTimeUpStd = false;
+    gNodesStd = 0;
+    for (int depth = 1; depth <= maxDepth; depth++) {
+        int s = SearchStd(depth, -INF_SCORE_STD, INF_SCORE_STD, BOT, 0);
+        if (gTimeUpStd) break;
+        *bi = gRootIStd;
+        *bj = gRootJStd;
+        if (s > WIN_SCORE_STD - 1000 || s < -WIN_SCORE_STD + 1000) break;
+    }
 }
 
-// Mức DỄ: tung đồng xu. 50% đánh như mức Thường, 50% đánh bừa một ô cạnh quân cờ
-static Move easymove() {
-	if (rand() % 2 == 0) return mediummove();
-	vector<Move> list = candidates(1);
-	return list[rand() % list.size()];
+static void ComputeOnSnapshot(int& outR, int& outC) {
+    int bi = -1, bj = -1;
+
+    if (_block2ends) {
+        Block2::Choose(&bi, &bj);
+        outR = bi;
+        outC = bj;
+        return;
+    }
+
+    if (gDiff == 0) {
+        int stones = 0;
+        for (int i = 0; i < boardsize; i++)
+            for (int j = 0; j < boardsize; j++)
+                if (_a[i][j].c != 0) stones++;
+
+        if (stones > 0 && rand() % 100 < 35) {
+            int ci[MAX_MOVES], cj[MAX_MOVES], cn = 0;
+            for (int i = 0; i < boardsize; i++)
+                for (int j = 0; j < boardsize; j++)
+                    if (_a[i][j].c == 0 && NearStone(i, j, 2)) {
+                        ci[cn] = i; cj[cn] = j; cn++;
+                    }
+            if (cn > 0) {
+                int r = rand() % cn;
+                bi = ci[r]; bj = cj[r];
+            }
+        }
+        if (bi < 0) {
+            int bestScore = -1, n = 0;
+            for (int i = 0; i < boardsize; i++)
+                for (int j = 0; j < boardsize; j++) {
+                    if (_a[i][j].c != 0) continue;
+                    int s = CellScore(i, j, BOT) + CellScore(i, j, HUMAN) * 7 / 10 + rand() % 250;
+                    if (s > bestScore) {
+                        bestScore = s; bi = i; bj = j; n = 1;
+                    }
+                    else if (s == bestScore) {
+                        n++;
+                        if (rand() % n == 0) { bi = i; bj = j; }
+                    }
+                }
+        }
+    }
+    else if (gDiff == 1) {
+        ChooseBotMoveStd(NORMAL_DEPTH_STD, NORMAL_MS_STD, &bi, &bj);
+    }
+    else {
+        ChooseBotMoveStd(HARD_DEPTH_STD, HARD_MS_STD, &bi, &bj);
+    }
+
+    if (bi < 0 || bj < 0) {
+        bi = boardsize / 2;
+        bj = boardsize / 2;
+    }
+    outR = bi;
+    outC = bj;
 }
 
-// Mức KHÓ: thử từng nước tốt, mỗi nước nghĩ tiếp 3 nước nữa bằng Minimax
-static Move hardmove() {
-	vector<Move> moves = orderedmoves(BOT, 10);
-	if (iswin(moves[0].r, moves[0].c, BOT)) return moves[0];   // Thắng được ngay thì đánh luôn
+#undef _a
 
-	Move bestMove = moves[0];
-	long long bestValue = -INF;
-	for (auto& m : moves) {
-		g[m.r][m.c] = BOT;
-		long long value = alphabeta(3, bestValue, INF, HUMAN, 1);
-		g[m.r][m.c] = 0;
-		if (value > bestValue) {
-			bestValue = value;
-			bestMove = m;
-		}
-	}
-	return bestMove;
+// =========================================================================
+// API CÔNG KHAI
+// =========================================================================
+void ComputerMove(int& outR, int& outC) {
+    BotCancel();
+    SnapshotBoard(-1);
+    gDiff = (_botDiff >= 0) ? _botDiff : 1;
+    gCancel = false;
+    ComputeOnSnapshot(outR, outC);
 }
 
-/**
- * @brief Hàm duy nhất các file khác gọi: tính nước đi của Bot.
- * @param level 1 = Dễ, 2 = Thường, 3 = Khó
- * @param r, c  [ra] Hàng và cột Bot chọn đánh
- */
-void botmove(int level, int& r, int& c) {
-	// Chép bàn cờ thật sang bản nháp g
-	for (int i = 0; i < boardsize; i++)
-		for (int j = 0; j < boardsize; j++)
-			g[i][j] = _a[i][j].c;
-
-	Move m;
-	if (level == 1) m = easymove();
-	else if (level == 2) m = mediummove();
-	else m = hardmove();
-
-	r = m.r;
-	c = m.c;
+void BotStart(int forWho, int diff) {
+    BotCancel();
+    SnapshotBoard(forWho);
+    gDiff = diff;
+    gCancel = false;
+    gDone = false;
+    gResultR = gResultC = -1;
+    gWorker = std::thread([]() {
+        int r = -1, c = -1;
+        ComputeOnSnapshot(r, c);
+        gResultR = r;
+        gResultC = c;
+        gDone = true;
+    });
 }
 
-/**
- * @brief [MỚI] Gợi ý nước đi tốt nhất cho người chơi player (dùng bộ não của mức Khó).
- * - Bot luôn "nghĩ" mình là quân O (-1). Muốn gợi ý cho X thì ta lật dấu cả bàn cờ:
- *   quân X thành -1, quân O thành 1. Bot nghĩ cho "O" trên bàn đã lật, tức là nghĩ cho X thật.
- * @param player 1 = gợi ý cho X, -1 = gợi ý cho O
- */
-void suggestmove(int player, int& r, int& c) {
-	int sign = (player == BOT) ? 1 : -1;
-	for (int i = 0; i < boardsize; i++)
-		for (int j = 0; j < boardsize; j++)
-			g[i][j] = _a[i][j].c * sign;
+bool BotIsBusy() {
+    return gWorker.joinable() && !gDone;
+}
 
-	Move m = hardmove();
-	r = m.r;
-	c = m.c;
+bool BotPoll(int& outR, int& outC) {
+    if (!gWorker.joinable() || !gDone) return false;
+    gWorker.join();
+    outR = gResultR;
+    outC = gResultC;
+    return !gCancel;
+}
+
+void BotCancel() {
+    if (gWorker.joinable()) {
+        gCancel = true;
+        gWorker.join();
+    }
+    gDone = false;
 }
