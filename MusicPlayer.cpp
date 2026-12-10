@@ -278,20 +278,21 @@ void DrawMusicPlayer() {
     DrawRectangle(PX + 6, PY + 6, PW, PH, Fade(BLACK, 0.35f));
 
     Rectangle body = Rc(PX, PY + TITLE_H, PW, PH - TITLE_H);
-    BeginScissorMode((int)body.x, (int)body.y, (int)body.width, (int)body.height);
-
+    // Lát giấy nền và tự cắt ô cuối cho vừa khung. Không dùng BeginScissorMode
+    // vì nó tính theo pixel màn hình thật, sai khi cửa sổ phóng to / toàn màn hình.
     if (texMpTile.width > 0 && texMpTile.height > 0) {
         for (int y = 0; y < (int)body.height; y += texMpTile.height) {
             for (int x = 0; x < (int)body.width; x += texMpTile.width) {
-                DrawTexture(texMpTile, (int)body.x + x, (int)body.y + y, WHITE);
+                float w = (float)texMpTile.width, h = (float)texMpTile.height;
+                if (x + w > body.width) w = body.width - x;
+                if (y + h > body.height) h = body.height - y;
+                DrawTextureRec(texMpTile, { 0.0f, 0.0f, w, h }, { body.x + x, body.y + y }, WHITE);
             }
         }
     }
     else {
         DrawRectangleRec(body, RAYWHITE);
     }
-
-    EndScissorMode();
     DrawRectangleLinesEx(body, 2.0f, COL_BORDER);
 
     // Tiêu đề & 2 nút

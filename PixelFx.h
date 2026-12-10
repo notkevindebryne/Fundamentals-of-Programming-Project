@@ -85,8 +85,3 @@ void AchOnMatchEnd(int winner, int botDiff, int moves, bool usedUndo);
 int  AchGamesPlayed();
 int  AchBestStreak();
 
-// ---------- Cấp độ nhân vật ----------
-int  CharExp(int ch);
-int  CharLevel(int ch);
-float CharLevelProgress(int ch);  // 0..1 tới cấp tiếp theo
-int  CharAddExp(int ch, int amount); // trả về số cấp tăng thêm

@@ -11,21 +11,6 @@
 bool gBotThinking = false;
 extern bool gUsedUndo; // Control.cpp: ván này có dùng Đi lại không (cho thành tích)
 
-// Huy hiệu cấp độ + thanh EXP chia khối dưới tên nhân vật
-static void DrawLevelBadge(int ch, int x, int y, int w, Color accent) {
-    int lv = CharLevel(ch);
-    const char* lvText = TextFormat(Loc("CẤP %d", "LV %d"), lv);
-    int bw = MeasureText(lvText, 10) + 12;
-    DrawRectangle(x, y, bw, 16, accent);
-    DrawRectangle(x + 2, y + 2, bw - 4, 2, Fade(WHITE, 0.35f));
-    DrawText(lvText, x + 6, y + 3, 10, Color{ 30, 18, 12, 255 });
-    int barX = x + bw + 6, barW = w - bw - 6;
-    DrawRectangle(barX, y + 3, barW, 10, Color{ 20, 12, 8, 255 });
-    int seg = 10, filled = (int)(CharLevelProgress(ch) * seg);
-    float sw = (float)(barW - 4) / seg;
-    for (int i = 0; i < seg; i++)
-        DrawRectangle(barX + 2 + (int)(i * sw), y + 5, (int)sw - 1, 6, i < filled ? Color{ 120, 210, 255, 255 } : Color{ 50, 40, 36, 255 });
-}
 
 static string gToastText;
 static double gToastUntil = 0.0;
@@ -54,9 +39,11 @@ static void DrawOverlays() {
         DrawRectangleRoundedLinesEx(box, 0.5f, 6, 1.5f, Fade(GOLD, alpha));
         DrawText(gToastText.c_str(), (int)box.x + 14, (int)box.y + 8, fs, Fade(RAYWHITE, alpha));
     }
-    // Chuyển cảnh: các ô pixel tan dần khi vào màn hình mới
-    (void)gFadeStart;
-    FxDrawTransition();
+    // Mờ dần nhẹ khi vào màn hình mới (như bản gốc)
+    float ft = (float)(now - gFadeStart);
+    if (ft >= 0.0f && ft < 0.25f) {
+        DrawRectangle(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, Fade(BLACK, 1.0f - ft / 0.25f));
+    }
     DrawAchievementBanner();
     if (gShowFps) {
         const char* f = TextFormat("FPS %d", GetFPS());
@@ -112,6 +99,13 @@ static void UpdateGameCamera() {
     gameCam.target = { 0.0f, 0.0f };
     gameCam.rotation = 0.0f;
     gameCam.zoom = scale;
+}
+
+// Cắt vùng vẽ theo toạ độ ảo 960x540 (đổi sang pixel màn hình thật qua camera)
+void GameBeginScissor(int x, int y, int w, int h) {
+    Vector2 a = GetWorldToScreen2D({ (float)x, (float)y }, gameCam);
+    Vector2 b = GetWorldToScreen2D({ (float)(x + w), (float)(y + h) }, gameCam);
+    BeginScissorMode((int)a.x, (int)a.y, (int)(b.x - a.x), (int)(b.y - a.y));
 }
 
 Vector2 GetGameMousePosition() {
@@ -384,7 +378,6 @@ void drawboard(int psize) {
     const char* p1Title = GetCharTitle(_player1Char);
     int p1TitleSize = FitTextFontSize(p1Title, 13, 8, (int)p1Card.width - 20);
     DrawText(p1Title, (int)p1Card.x + ((int)p1Card.width - MeasureText(p1Title, p1TitleSize)) / 2, 290 + (13 - p1TitleSize) / 2, p1TitleSize, LIGHTGRAY);
-    DrawLevelBadge(_player1Char, (int)p1Art.x, 313, 175, isP1Turn ? GOLD : Color{ 200, 170, 130, 255 });
 
     // Thanh đếm giờ hiện ở dưới ảnh người chơi của lượt hiện tại
     if (isP1Turn) {
@@ -423,9 +416,6 @@ void drawboard(int psize) {
             DrawRectangle(sx, sy + 4, 12, 4, sc);
             DrawRectangle(sx + 2, sy + 2, 8, 8, sc);
         }
-    }
-    else {
-        DrawLevelBadge(_player2Char, (int)p2Art.x, 313, 175, isP2Turn ? SKYBLUE : Color{ 200, 170, 130, 255 });
     }
 
     // Thanh đếm giờ / trạng thái Bot đang suy nghĩ
@@ -1152,7 +1142,7 @@ void creditscreen() {
         DrawRectangleRounded(contentFrame, 0.06f, 4, Color{ 35, 20, 15, 255 });
         DrawRectangleRoundedLinesEx(contentFrame, 0.06f, 4, 1.5f, Color{ 140, 100, 75, 255 });
 
-        BeginScissorMode((int)contentFrame.x + 8, (int)contentFrame.y + 8,
+        GameBeginScissor((int)contentFrame.x + 8, (int)contentFrame.y + 8,
                          (int)contentFrame.width - 16, (int)contentFrame.height - 16);
         auto drawFittedCredit = [](const char* text, int x, int y, int maxSize, int maxWidth, Color color) {
             int fontSize = maxSize;
@@ -1233,20 +1223,13 @@ void settingscreen() {
             DrawSettingLabel(Loc("Luật chặn 2 đầu", "Block both ends"), Loc("5 quân bị chặn 2 đầu không thắng", "Blocked five does not win"), 206);
             if (PixelToggle({ (float)ctrlX, 208, 84, 30 }, _block2ends) && click) { PlaySfxClick(); _block2ends = !_block2ends; changed = true; }
 
-            DrawSettingLabel(Loc("Giờ mỗi lượt", "Turn timer"), Loc("0 = không giới hạn", "0 = unlimited"), 264);
-            const int times[6] = { 0, 10, 15, 20, 30, 60 };
-            for (int i = 0; i < 6; i++) {
-                Rectangle b = { 290.0f + i * 62.0f, 300, 56, 30 };
-                const char* lb = times[i] == 0 ? Loc("KHÔNG", "OFF") : TextFormat("%ds", times[i]);
-                if (PixelButton(b, lb, 12, PB_NORMAL, true, _turnTimeLimit == times[i])) { _turnTimeLimit = times[i]; changed = true; }
-            }
-            DrawSettingLabel(Loc("Phím tắt", "Shortcuts"), nullptr, 350);
+            DrawSettingLabel(Loc("Phím tắt", "Shortcuts"), nullptr, 270);
             const char* k1 = Loc("WASD/mũi tên: di chuyển   Enter/Space: đánh", "WASD/arrows: move   Enter/Space: place");
             const char* k2 = Loc("U: đi lại   R: đi tới   ESC: tạm dừng", "U: undo   R: redo   ESC: pause");
             const char* k3 = Loc("Có hỗ trợ tay cầm (D-pad, A, Start)", "Gamepad supported (D-pad, A, Start)");
-            DrawText(k1, 290, 372, FitTextFontSize(k1, 10, 7, 380), Color{ 220, 200, 170, 255 });
-            DrawText(k2, 290, 388, FitTextFontSize(k2, 10, 7, 380), Color{ 220, 200, 170, 255 });
-            DrawText(k3, 290, 404, FitTextFontSize(k3, 10, 7, 380), Color{ 160, 200, 150, 255 });
+            DrawText(k1, 290, 298, FitTextFontSize(k1, 11, 7, 380), Color{ 220, 200, 170, 255 });
+            DrawText(k2, 290, 320, FitTextFontSize(k2, 11, 7, 380), Color{ 220, 200, 170, 255 });
+            DrawText(k3, 290, 342, FitTextFontSize(k3, 11, 7, 380), Color{ 160, 200, 150, 255 });
         }
         else if (tab == 1) {
             DrawSettingLabel(Loc("Âm thanh", "Sound"), Loc("Tắt toàn bộ nhạc và hiệu ứng", "Mute everything"), 148);
@@ -1330,13 +1313,10 @@ void statsscreen() {
         int ts = FitTextFontSize(title, 20, 10, 520);
         DrawText(title, 200 + (560 - MeasureText(title, ts)) / 2, 38, ts, GOLD);
 
-        const char* tabs[3] = { Loc("THẮNG / THUA", "WIN / LOSS"),
-                                TextFormat(Loc("THÀNH TÍCH %d/%d", "ACHIEVEMENTS %d/%d"), AchCount(), (int)ACH_COUNT),
-                                Loc("NHÂN VẬT", "CHARACTERS") };
-        // TextFormat dùng bộ đệm xoay vòng nên chép nhãn tab 2 ra trước khi gọi tiếp
-        string tab1 = tabs[1];
-        tabs[1] = tab1.c_str();
-        tab = PixelTabs({ 225, 72, 510, 34 }, tabs, 3, tab);
+        if (tab > 1) tab = 0;
+        string tab1 = TextFormat(Loc("THÀNH TÍCH %d/%d", "ACHIEVEMENTS %d/%d"), AchCount(), (int)ACH_COUNT);
+        const char* tabs[2] = { Loc("THẮNG / THUA", "WIN / LOSS"), tab1.c_str() };
+        tab = PixelTabs({ 225, 72, 510, 34 }, tabs, 2, tab);
 
         Rectangle frame = { 225, 116, 510, 312 };
         PixelPanel(frame, Color{ 35, 20, 15, 255 }, Color{ 140, 100, 75, 255 }, 4);
@@ -1398,37 +1378,19 @@ void statsscreen() {
                 DrawText(ds, (int)cell.x + 44, (int)cell.y + 26, FitTextFontSize(ds, 9, 7, 186), un ? RAYWHITE : Color{ 130, 118, 110, 255 });
             }
         }
-        else {
-            for (int i = 0; i < TOTAL_CHARS; i++) {
-                int col = i % 3, rowi = i / 3;
-                Rectangle card = { 237.0f + col * 164, 126.0f + rowi * 148, 156, 140 };
-                bool hv = CheckCollisionPointRec(mouse, card);
-                PixelPanel(card, hv ? Color{ 66, 42, 30, 255 } : Color{ 48, 32, 25, 255 }, hv ? GOLD : Color{ 120, 90, 70, 255 }, 4);
-                Rectangle av = { card.x + 8, card.y + 8, 56, 56 };
-                DrawTexturePro(texCharAvas[i], { 0, 0, (float)texCharAvas[i].width, (float)texCharAvas[i].height }, av, { 0, 0 }, 0, WHITE);
-                DrawRectangleLinesEx(av, 2, Color{ 140, 100, 75, 255 });
-                const char* nm = GetCharName(i);
-                DrawText(nm, (int)card.x + 70, (int)card.y + 12, FitTextFontSize(nm, 12, 8, 80), RAYWHITE);
-                DrawText(TextFormat(Loc("Thắng: %d", "Wins: %d"), gStats.charWins[i]), (int)card.x + 70, (int)card.y + 34, 10, Color{ 200, 175, 145, 255 });
-                DrawLevelBadge(i, (int)card.x + 8, (int)card.y + 76, 140, GOLD);
-                DrawText(TextFormat("%d EXP", CharExp(i)), (int)card.x + 8, (int)card.y + 100, 10, Color{ 140, 210, 255, 255 });
-                const char* t = GetCharTitle(i);
-                DrawText(t, (int)card.x + 8, (int)card.y + 118, FitTextFontSize(t, 9, 7, 140), Color{ 170, 150, 130, 255 });
-            }
-        }
 
-        bool reset = PixelButton({ 235, 448, 220, 46 }, tab == 0 ? Loc("XÓA THỐNG KÊ", "RESET STATS") : Loc("XÓA TIẾN TRÌNH", "RESET PROGRESS"), 13, PB_DANGER);
+        bool reset = PixelButton({ 235, 448, 220, 46 }, tab == 0 ? Loc("XÓA THỐNG KÊ", "RESET STATS") : Loc("XÓA THÀNH TÍCH", "RESET ACHIEVEMENTS"), 13, PB_DANGER);
         bool back = PixelButton({ 505, 448, 220, 46 }, Loc("QUAY LẠI MENU", "BACK TO MENU"), 13, PB_NORMAL);
 
         GameEndDrawing();
 
-        if (IsKeyPressed(KEY_TAB)) { PlaySfxClick(); tab = (tab + 1) % 3; }
+        if (IsKeyPressed(KEY_TAB)) { PlaySfxClick(); tab = (tab + 1) % 2; }
         if (InputPressed(KEY_ESCAPE) || back) { if (!back) PlaySfxClick(); return; }
         if (reset && mouseReady) {
             // Bấm 2 lần trong 3 giây mới xóa, tránh xóa nhầm
             static double armedUntil = 0.0;
             if (GetTime() < armedUntil) {
-                if (tab == 1 || tab == 2) AchReset();
+                if (tab == 1) AchReset();
                 else { ResetStats(); SaveStats(); }
                 armedUntil = 0.0;
                 ShowToast(Loc("Đã xóa", "Cleared"));

@@ -288,7 +288,7 @@ void RunReplayMatch(const vector<CellPos>& historyMoves, int winner, const vecto
                 --fontSize;
             }
             Vector2 textSize = MeasureTextFx(fontPixel, label, (float)fontSize, 1.0f);
-            BeginScissorMode((int)r.x + 4, (int)r.y + 2, (int)r.width - 8, (int)r.height - 4);
+            GameBeginScissor((int)r.x + 4, (int)r.y + 2, (int)r.width - 8, (int)r.height - 4);
             DrawTextFx(fontPixel, label,
                        { r.x + (r.width - textSize.x) / 2.0f, r.y + (r.height - textSize.y) / 2.0f },
                        (float)fontSize, 1.0f, hover ? WHITE : textColor);

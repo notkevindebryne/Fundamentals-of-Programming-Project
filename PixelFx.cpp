@@ -509,13 +509,7 @@ bool PixelToggle(Rectangle r, bool on) {
 int PixelTabs(Rectangle r, const char** labels, int count, int current) {
     Vector2 m = GetGameMousePosition();
     float w = r.width / count;
-    static std::unordered_map<unsigned, float> under;
-    unsigned id = RectId(r);
-    float target = r.x + current * w;
-    auto it = under.find(id);
-    float cur = (it == under.end()) ? target : it->second;
-    cur += (target - cur) * fminf(1.0f, GetFrameTime() * 16.0f);
-    under[id] = cur;
+    float cur = r.x + current * w;
     SteppedFill(r, 4, Color{ 30, 18, 12, 230 });
     // khối chọn trượt theo tab
     SteppedFill({ roundf(cur + 3), r.y + 3, w - 6, r.height - 6 }, 4, Color{ 214, 108, 44, 255 });
@@ -557,7 +551,6 @@ static const AchInfo ACH[ACH_COUNT] = {
 
 static unsigned gAchBits = 0;
 static int gGames = 0, gStreak = 0, gBestStreak = 0;
-static int gExp[TOTAL_CHARS] = { 0 };
 static unsigned gCharWonMask = 0;
 
 // Banner thành tích (hàng đợi nhỏ)
@@ -587,7 +580,7 @@ void AchLoad() {
         else if (k == "games") { if (fscanf(f, "%d", &gGames) != 1) break; }
         else if (k == "streak") { if (fscanf(f, "%d %d", &gStreak, &gBestStreak) != 2) break; }
         else if (k == "charwon") { if (fscanf(f, "%u", &gCharWonMask) != 1) break; }
-        else if (k == "exp") { for (int i = 0; i < TOTAL_CHARS; i++) if (fscanf(f, "%d", &gExp[i]) != 1) gExp[i] = 0; }
+        else if (k == "exp") { int skip; for (int i = 0; i < TOTAL_CHARS; i++) if (fscanf(f, "%d", &skip) != 1) break; } // file bản cũ còn EXP: bỏ qua
     }
     fclose(f);
 }
@@ -598,35 +591,12 @@ void AchSave() {
     s += "games " + std::to_string(gGames) + "\n";
     s += "streak " + std::to_string(gStreak) + " " + std::to_string(gBestStreak) + "\n";
     s += "charwon " + std::to_string(gCharWonMask) + "\n";
-    s += "exp";
-    for (int i = 0; i < TOTAL_CHARS; i++) s += " " + std::to_string(gExp[i]);
-    s += "\n";
     SafeWriteText("progress.txt", s.c_str());
 }
 
 void AchReset() {
     gAchBits = 0; gGames = 0; gStreak = 0; gBestStreak = 0; gCharWonMask = 0;
-    for (int& e : gExp) e = 0;
     AchSave();
-}
-
-int CharExp(int ch) { return (ch >= 0 && ch < TOTAL_CHARS) ? gExp[ch] : 0; }
-// Cấp n cần tổng 50*n*(n-1) EXP: 0, 100, 300, 600, 1000...
-int CharLevel(int ch) {
-    int e = CharExp(ch), n = 1;
-    while (50 * (n + 1) * n <= e && n < 99) n++;
-    return n;
-}
-float CharLevelProgress(int ch) {
-    int n = CharLevel(ch);
-    int lo = 50 * n * (n - 1), hi = 50 * (n + 1) * n;
-    return (float)(CharExp(ch) - lo) / (float)(hi - lo);
-}
-int CharAddExp(int ch, int amount) {
-    if (ch < 0 || ch >= TOTAL_CHARS) return 0;
-    int before = CharLevel(ch);
-    gExp[ch] += amount;
-    return CharLevel(ch) - before;
 }
 
 void AchOnMatchEnd(int winner, int botDiff, int moves, bool usedUndo) {
@@ -657,20 +627,6 @@ void AchOnMatchEnd(int winner, int botDiff, int moves, bool usedUndo) {
     if (winner == 0) AchUnlock(ACH_DRAW);
     if (gGames >= 10) AchUnlock(ACH_GAMES10);
     if (gGames >= 50) AchUnlock(ACH_GAMES50);
-
-    // EXP: thắng 30, hòa 15, thua 10 (chỉ nhân vật của người thật)
-    auto give = [&](int ch, int side) {
-        int amount = (winner == side) ? 30 : (winner == 0 ? 15 : 10);
-        int up = CharAddExp(ch, amount);
-        Vector2 at = { side == 1 ? 132.0f : 827.0f, 250.0f };
-        FxFloatText(at, TextFormat("+%d EXP", amount), Color{ 140, 230, 255, 255 }, 16);
-        if (up > 0) {
-            FxFloatText({ at.x, at.y - 26 }, TextFormat(Loc("LÊN CẤP %d!", "LEVEL %d!"), CharLevel(ch)), Color{ 255, 214, 80, 255 }, 18);
-            PlaySfxLevelUp();
-        }
-    };
-    give(_player1Char, 1);
-    if (botDiff < 0) give(_player2Char, -1);
     AchSave();
 }
 

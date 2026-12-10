@@ -11,6 +11,7 @@ void DrawBackgroundCover(Texture2D tex);
 
 void ToggleGameFullscreen();
 Vector2 GetGameMousePosition();
+void GameBeginScissor(int x, int y, int w, int h); // BeginScissorMode theo toạ độ ảo
 void GameBeginDrawing();
 void GameEndDrawing();
 
