@@ -12,7 +12,6 @@ bool OpenSaveGameDialog() {
     int cursorBlink = 0;
 
     bool mouseReady = false;
-    double t0 = GetTime();
 
     while (!WindowShouldClose()) {
         cursorBlink++;
@@ -22,47 +21,72 @@ bool OpenSaveGameDialog() {
             mouseReady = true;
         }
 
-        Rectangle panel     = { 280, 130, 400, 290 };
-        Rectangle inputBox  = { 320, 236, 260, 56 };
-        Rectangle btnSave   = { 310, 340, 165, 56 };
-        Rectangle btnCancel = { 485, 340, 165, 56 };
+        // BẮT ĐẦU VẼ DIALOG LƯU GAME
+        GameBeginDrawing();
+        drawboard(boardsize);
+        DrawRectangle(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, Fade(BLACK, 0.65f));
+
+        Rectangle shadow = { 294, 154, 380, 240 };
+        Rectangle panel  = { 290, 150, 380, 240 };
+        DrawRectangleRounded(shadow, 0.08f, 6, Fade(BLACK, 0.5f));
+        DrawRectangleRounded(panel, 0.08f, 6, Color{ 48, 30, 22, 255 });
+        DrawRectangleRoundedLinesEx(panel, 0.08f, 6, 2.5f, Color{ 211, 176, 131, 255 });
+
+        if (savedSuccess) {
+            DrawText(Loc("ĐÃ LƯU THÀNH CÔNG!", "SAVED SUCCESSFULLY!"), 290 + (380 - MeasureText(Loc("ĐÃ LƯU THÀNH CÔNG!", "SAVED SUCCESSFULLY!"), 20)) / 2, 210, 20, GREEN);
+            string fullSaved = "File: saves/" + fileName + ".txt";
+            DrawText(fullSaved.c_str(), 290 + (380 - MeasureText(fullSaved.c_str(), 16)) / 2, 255, 16, RAYWHITE);
+            GameEndDrawing();
+
+            successTimer += GetFrameTime();
+            if (successTimer >= 1.0f) {
+                return true;
+            }
+            continue;
+        }
+
+        // Tiêu đề
+        DrawText(Loc("LƯU VÁN ĐẤU", "SAVE MATCH"), 290 + (380 - MeasureText(Loc("LƯU VÁN ĐẤU", "SAVE MATCH"), 22)) / 2, 175, 22, GOLD);
+        DrawText(Loc("Nhập tên file (Tối đa 5 ký tự):", "Enter file name (Max 5 chars):"), 290 + (380 - MeasureText(Loc("Nhập tên file (Tối đa 5 ký tự):", "Enter file name (Max 5 chars):"), 14)) / 2, 212, 14, LIGHTGRAY);
+
+        // Khung nhập văn bản
+        Rectangle inputBox = { 340, 240, 210, 44 };
+        DrawRectangleRounded(inputBox, 0.15f, 4, Color{ 25, 15, 10, 255 });
+        DrawRectangleRoundedLinesEx(inputBox, 0.15f, 4, 1.5f, GOLD);
+
+        // Chuỗi đang gõ + con trỏ nhấp nháy
+        string displayText = fileName;
+        if ((cursorBlink / 30) % 2 == 0) {
+            displayText += "_";
+        }
+        DrawText(displayText.c_str(), (int)inputBox.x + 15, (int)inputBox.y + 13, 20, WHITE);
+
+        // Đuôi mở rộng ".txt"
+        DrawText(".txt", (int)inputBox.x + (int)inputBox.width + 10, (int)inputBox.y + 15, 18, Color{ 180, 150, 120, 255 });
+
+        // Bộ đếm ký tự
+        char countStr[32];
+        sprintf(countStr, "%d/5", (int)fileName.length());
+        DrawText(countStr, 290 + (380 - MeasureText(countStr, 13)) / 2, 292, 13, (fileName.length() == 5) ? Color{ 255, 160, 50, 255 } : DARKGRAY);
+
+        // Nút Lưu và Hủy
+        Rectangle btnSave   = { 320, 325, 150, 42 };
+        Rectangle btnCancel = { 490, 325, 150, 42 };
+
         bool canSave = !fileName.empty();
         bool hSave = canSave && CheckCollisionPointRec(mouse, btnSave);
         bool hCancel = CheckCollisionPointRec(mouse, btnCancel);
 
-        GameBeginDrawing();
-        drawboard(boardsize);
-        DrawRectangle(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, Fade(Color{ 6, 6, 18, 255 }, 0.32f));
-        GlassPanel(UIScaleRect(panel, UIPopScale(t0)), 30.0f, GLASS_CLEAR);
+        DrawRectangleRounded(btnSave, 0.15f, 4, canSave ? (hSave ? Color{ 220, 110, 45, 255 } : Color{ 75, 50, 40, 255 }) : Color{ 50, 40, 35, 255 });
+        DrawRectangleRoundedLinesEx(btnSave, 0.15f, 4, 1.5f, canSave ? GOLD : GRAY);
+        DrawText(Loc("LƯU [ENTER]", "SAVE [ENTER]"), (int)btnSave.x + (150 - MeasureText(Loc("LƯU [ENTER]", "SAVE [ENTER]"), 15)) / 2, (int)btnSave.y + 14, 15, canSave ? WHITE : GRAY);
 
-        if (savedSuccess) {
-            DrawCircleV({ 480, 220 }, 30, Fade(UI_GREEN, 0.9f));
-            DrawLineEx({ 466, 221 }, { 476, 231 }, 5.0f, WHITE);
-            DrawLineEx({ 476, 231 }, { 495, 210 }, 5.0f, WHITE);
-            UIText(Loc("Đã lưu ván đấu", "Game saved"), 480, 268, 22, WHITE, 1);
-            string fullSaved = "saves/" + fileName + ".txt";
-            UIText(fullSaved.c_str(), 480, 306, 14, UI_TEXT2, 1);
-            GameEndDrawing();
-            successTimer += GetFrameTime();
-            if (successTimer >= 1.0f) return true;
-            continue;
-        }
+        DrawRectangleRounded(btnCancel, 0.15f, 4, hCancel ? Color{ 180, 60, 40, 255 } : Color{ 60, 40, 30, 255 });
+        DrawRectangleRoundedLinesEx(btnCancel, 0.15f, 4, 1.5f, Color{ 211, 176, 131, 255 });
+        DrawText(Loc("HỦY [ESC]", "CANCEL [ESC]"), (int)btnCancel.x + (150 - MeasureText(Loc("HỦY [ESC]", "CANCEL [ESC]"), 15)) / 2, (int)btnCancel.y + 14, 15, GOLD);
 
-        UIText(Loc("Lưu ván đấu", "Save game"), 480, 154, 24, WHITE, 1);
-        UIText(Loc("Đặt tên file (tối đa 5 ký tự)", "File name (up to 5 characters)"), 480, 198, 13, UI_TEXT2, 1);
-
-        GlassPanel(inputBox, 22.0f, GLASS_DARK);
-        GlassStroke(inputBox, 22.0f, 2.0f, Fade(UI_BLUE, 0.9f));
-        string displayText = fileName;
-        if ((cursorBlink / 30) % 2 == 0) displayText += "|";
-        UIText(displayText.c_str(), inputBox.x + 20, inputBox.y + 16, 20, WHITE);
-        UIText(".txt", inputBox.x + inputBox.width + 12, inputBox.y + 18, 16, UI_TEXT2);
-        UIText(TextFormat("%d/5", (int)fileName.length()), inputBox.x + inputBox.width - 16, inputBox.y + 20, 12,
-               (fileName.length() == 5) ? UI_ORANGE : UI_TEXT2, 2);
-
-        GlassButton(btnSave, Loc("Lưu  (Enter)", "Save  (Enter)"), 16, hSave, canSave ? GLASS_ACCENT : GLASS_CLEAR, canSave ? UI_TEXT : Color{ 255, 255, 255, 110 });
-        GlassButton(btnCancel, Loc("Hủy  (Esc)", "Cancel  (Esc)"), 16, hCancel);
         GameEndDrawing();
+
         // XỬ LÝ NHẬP PHÍM KÝ TỰ BÀN PHÍM
         int key = GetCharPressed();
         while (key > 0) {

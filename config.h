@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #define _CRT_SECURE_NO_WARNINGS
 
 #include "raylib.h"
@@ -14,10 +14,10 @@ using namespace std;
 // Bàn cờ cố định 12x12
 #define boardsize 12
 #define MAX_BOARD boardsize
-#define CELL_SIZE 38
+#define CELL_SIZE 35
 #define BOARD_PIX (boardsize * CELL_SIZE)
-#define BOARD_OFFSET_X 252
-#define BOARD_OFFSET_Y 58
+#define BOARD_OFFSET_X 270
+#define BOARD_OFFSET_Y 60
 #define SCREEN_WIDTH 960
 #define SCREEN_HEIGHT 540
 
@@ -73,28 +73,19 @@ extern Texture2D texChars[TOTAL_CHARS];
 extern Texture2D texCharAvas[TOTAL_CHARS];
 extern Font fontPixel;
 
-#include "Glass.h"
-
 // ---------------------------------------------------------------------------
-// FONT: Segoe UI Semibold (font hệ thống của Windows, có đủ tiếng Việt).
-// Cỡ chữ trong code là "cỡ logic" của font pixel cũ (chiều cao chữ hoa),
-// nên được nhân FONT_SCALE và dịch lên FONT_YOFF cho khớp bố cục cũ.
+// FONT TIẾNG VIỆT (VT323): chữ VT323 hẹp và thấp hơn PressStart2P cũ,
+// nên mọi cỡ chữ trong code được nhân FONT_SCALE và dịch lên FONT_YOFF
+// để chữ hoa có kích thước và vị trí gần như cũ, dấu tiếng Việt nằm phía trên.
 // Chuỗi trong code là UTF-8 (dự án biên dịch với /utf-8).
 // ---------------------------------------------------------------------------
-extern float gFontScale;
-extern float gFontYOff;
-#define FONT_SCALE gFontScale
-#define FONT_YOFF gFontYOff
+#define FONT_SCALE 1.9f
+#define FONT_YOFF 0.46f
 
 inline void DrawTextFx(Font font, const char *text, Vector2 pos, float size,
                        float spacing, Color color) {
-  Color c = GlassTextColor(color);
-  // Bóng chữ mảnh để chữ trắng vẫn đọc rõ trên ảnh nền sáng
-  Color sh = {0, 0, 0, (unsigned char)(c.a * 0.45f)};
-  DrawTextEx(font, text, {pos.x + 0.8f, pos.y - size * FONT_YOFF + 1.0f},
-             size * FONT_SCALE, spacing, sh);
   DrawTextEx(font, text, {pos.x, pos.y - size * FONT_YOFF}, size * FONT_SCALE,
-             spacing, c);
+             spacing, color);
 }
 inline Vector2 MeasureTextFx(Font font, const char *text, float size,
                              float spacing) {
@@ -109,10 +100,15 @@ inline Vector2 MeasureTextFx(Font font, const char *text, float size,
 #define MeasureText(text, fontSize)                                              \
   ((int)MeasureTextFx(fontPixel, text, (float)(fontSize), 1.0f).x)
 
-// Khung bo góc kiểu cũ -> kính lỏng; cắt vùng vẽ theo độ phân giải thật
-#ifndef GLASS_NO_HOOKS
-#define DrawRectangleRounded(...) GlassHookRounded(__VA_ARGS__)
-#define DrawRectangleRoundedLinesEx(...) GlassHookRoundedLines(__VA_ARGS__)
-#define BeginScissorMode(...) GlassBeginScissor(__VA_ARGS__)
-#define EndScissorMode() GlassEndScissor()
+// ---------------------------------------------------------------------------
+// KHUNG PIXEL: mọi khung bo tròn cũ được vẽ lại thành khối góc bậc thang
+// (đúng chất pixel, nét sắc), kèm hover sáng / nhấn lõm cho các nút.
+// PixelFx.cpp tự vẽ bằng hàm gốc nên định nghĩa PIXEL_NO_HOOKS.
+// ---------------------------------------------------------------------------
+#ifndef PIXEL_NO_HOOKS
+void PixelHookRounded(Rectangle r, float roundness, int segments, Color c);
+void PixelHookRoundedLines(Rectangle r, float roundness, int segments,
+                           float thick, Color c);
+#define DrawRectangleRounded PixelHookRounded
+#define DrawRectangleRoundedLinesEx PixelHookRoundedLines
 #endif

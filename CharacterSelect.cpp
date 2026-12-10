@@ -25,104 +25,161 @@ int characterselectscreen(bool isBotMode) {
         GameBeginDrawing();
         DrawBackgroundCover(texMainBackground);
 
-        // 1. Tiêu đề
-        UIText(Loc("Chọn nhân vật", "Choose characters"), 480, 18, 26, WHITE, 1);
+        // 1. Tiêu đề chính căn giữa
+        const char* titleStr = Loc("-- CHỌN NHÂN VẬT --", "-- CHARACTER SELECT --");
+        DrawText(titleStr, (SCREEN_WIDTH - MeasureText(titleStr, 16)) / 2, 16, 16, GOLD);
 
-        // 2. Hai thẻ nhân vật lớn hai bên
-        auto drawSide = [&](Rectangle card, const char* header, int ch, bool active, Color accent, unsigned id) {
-            bool h = CheckCollisionPointRec(mouse, card);
-            float s = GlassSpring(id, h ? 1.02f : 1.0f);
-            Rectangle q = UIScaleRect(card, s);
-            GlassPanel(q, 30.0f, GLASS_CLEAR);
-            float lift = GlassSpring(id + 1u, active ? 1.0f : 0.0f, 260.0f, 22.0f);
-            if (lift > 0.01f) GlassStroke(q, 30.0f, 2.5f, Fade(accent, 0.9f * fminf(lift, 1.0f)));
-            UIText(header, q.x + q.width * 0.5f, q.y + 14, 13, active ? accent : UI_TEXT2, 1, q.width - 24);
-            Rectangle pic = { q.x + 24, q.y + 42, q.width - 48, q.width - 48 };
-            DrawImageRounded(texChars[ch], pic, 22.0f);
-            GlassStroke(pic, 22.0f, 1.2f, Color{ 255, 255, 255, 60 });
-            UIText(GetCharName(ch), q.x + q.width * 0.5f, pic.y + pic.height + 12, 20, WHITE, 1, q.width - 24);
-            UIText(GetCharTitle(ch), q.x + q.width * 0.5f, pic.y + pic.height + 42, 13, UI_TEXT2, 1, q.width - 24);
-        };
-        Rectangle p1Card = { 24, 56, 250, 330 };
-        Rectangle p2Card = { SCREEN_WIDTH - 274.0f, 56, 250, 330 };
-        drawSide(p1Card, Loc("Người chơi 1 · X", "Player 1 · X"), _player1Char, activePicker == 1, UI_PINK, 0xC5A1u);
-        drawSide(p2Card, isBotMode ? Loc("Máy (Bot) · O", "Bot · O") : Loc("Người chơi 2 · O", "Player 2 · O"), _player2Char, activePicker == 2, UI_CYAN, 0xC5A3u);
+        // 2. Khung thiết lập THỜI GIAN LƯỢT ở giữa phía trên
+        Rectangle timeBox = { 360, 48, 240, 56 };
+        DrawRectangleRounded(timeBox, 0.15f, 4, Color{ 45, 28, 20, 240 });
+        DrawRectangleRoundedLinesEx(timeBox, 0.15f, 4, 1.5f, Color{ 211, 176, 131, 255 });
+        DrawText(Loc("THỜI GIAN LƯỢT", "TURN TIME"), (int)timeBox.x + (240 - MeasureText(Loc("THỜI GIAN LƯỢT", "TURN TIME"), 12)) / 2, (int)timeBox.y + 8, 12, Color{ 255, 185, 60, 255 });
 
-        // 3. Cột giữa: chọn phe (nút phân đoạn) + thời gian lượt
-        Rectangle seg = { 300, 62, 360, 48 };
-        Rectangle btnPick1P = { seg.x + 4, seg.y + 4, seg.width * 0.5f - 4, seg.height - 8 };
-        Rectangle btnPick2P = { seg.x + seg.width * 0.5f, seg.y + 4, seg.width * 0.5f - 4, seg.height - 8 };
-        bool hPick1P = CheckCollisionPointRec(mouse, btnPick1P);
-        bool hPick2P = CheckCollisionPointRec(mouse, btnPick2P);
-        GlassPanel(seg, 24.0f, GLASS_DARK);
-        float kx = GlassSpring(0xC5B0u, activePicker == 1 ? btnPick1P.x : btnPick2P.x, 320.0f, 28.0f);
-        Rectangle knob = { kx, btnPick1P.y, btnPick1P.width, btnPick1P.height };
-        GlassFill(knob, 20.0f, activePicker == 1 ? Fade(UI_PINK, 0.85f) : Fade(UI_BLUE, 0.85f));
-        if (hPick1P && activePicker != 1) GlassFill(btnPick1P, 20.0f, Color{ 255, 255, 255, 30 });
-        if (hPick2P && activePicker != 2) GlassFill(btnPick2P, 20.0f, Color{ 255, 255, 255, 30 });
-        UIText(Loc("Chọn cho 1P", "Pick for 1P"), btnPick1P.x + btnPick1P.width * 0.5f, btnPick1P.y + 12, 14, WHITE, 1, btnPick1P.width - 12);
-        UIText(isBotMode ? Loc("Chọn cho Bot", "Pick for Bot") : Loc("Chọn cho 2P", "Pick for 2P"), btnPick2P.x + btnPick2P.width * 0.5f, btnPick2P.y + 12, 14, WHITE, 1, btnPick2P.width - 12);
-
-        Rectangle timeBox = { 300, 124, 360, 76 };
-        GlassPanel(timeBox, 26.0f, GLASS_CLEAR);
-        UIText(Loc("Thời gian mỗi lượt", "Time per turn"), 480, timeBox.y + 12, 13, UI_TEXT2, 1);
-        Rectangle btnTimePrev = { timeBox.x + 14, timeBox.y + 30, 40, 36 };
-        Rectangle btnTimeNext = { timeBox.x + timeBox.width - 54, timeBox.y + 30, 40, 36 };
+        Rectangle btnTimePrev = { timeBox.x + 8, timeBox.y + 24, 26, 24 };
+        Rectangle btnTimeNext = { timeBox.x + timeBox.width - 34, timeBox.y + 24, 26, 24 };
         bool hTPrev = CheckCollisionPointRec(mouse, btnTimePrev);
         bool hTNext = CheckCollisionPointRec(mouse, btnTimeNext);
-        GlassButton(btnTimePrev, "<", 16, hTPrev);
-        GlassButton(btnTimeNext, ">", 16, hTNext);
-        string timeStr = (_turnTimeLimit > 0) ? (to_string(_turnTimeLimit) + Loc(" giây", " sec")) : Loc("Không giới hạn", "Unlimited");
-        UIText(timeStr.c_str(), 480, timeBox.y + 38, 19, WHITE, 1, 240);
 
-        // Gợi ý thao tác
-        GlassPanel({ 300, 210, 360, 62 }, 22.0f, GLASS_CLEAR);
-        UIText(Loc("Chuột trái: chọn cho phe đang bật", "Left click: pick for the active side"), 480, 221, 12, WHITE, 1, 330);
-        UIText(Loc("Chuột phải: chọn nhanh cho 2P / Bot", "Right click: quick pick for 2P / Bot"), 480, 243, 12, WHITE, 1, 330);
+        DrawRectangleRounded(btnTimePrev, 0.2f, 4, hTPrev ? Color{ 220, 110, 45, 255 } : Color{ 70, 45, 35, 255 });
+        DrawText("<", (int)btnTimePrev.x + 9, (int)btnTimePrev.y + 4, 16, WHITE);
 
-        // 4. Khay avatar
-        float boxSize = 74.0f;
-        float gap = 14.0f;
+        DrawRectangleRounded(btnTimeNext, 0.2f, 4, hTNext ? Color{ 220, 110, 45, 255 } : Color{ 70, 45, 35, 255 });
+        DrawText(">", (int)btnTimeNext.x + 10, (int)btnTimeNext.y + 4, 16, WHITE);
+
+        string timeStr = (_turnTimeLimit > 0) ? (to_string(_turnTimeLimit) + Loc(" GIÂY", " SEC")) : Loc("VÔ HẠN", "INFINITE");
+        DrawText(timeStr.c_str(), (int)timeBox.x + (240 - MeasureText(timeStr.c_str(), 15)) / 2, (int)timeBox.y + 28, 15, WHITE);
+
+        // 3. Hai nút chọn phe đang chọn (1P hoặc 2P)
+        Rectangle btnPick1P = { 360, 112, 115, 34 };
+        Rectangle btnPick2P = { 485, 112, 115, 34 };
+        bool hPick1P = CheckCollisionPointRec(mouse, btnPick1P);
+        bool hPick2P = CheckCollisionPointRec(mouse, btnPick2P);
+        auto drawPickerLabel = [](const char* text, Rectangle button, Color color) {
+            int fontSize = 13;
+            while (fontSize > 8 && MeasureText(text, fontSize) > (int)button.width - 12) {
+                --fontSize;
+            }
+            DrawText(text, (int)(button.x + (button.width - MeasureText(text, fontSize)) / 2),
+                     (int)(button.y + (button.height - fontSize) / 2), fontSize, color);
+        };
+
+        DrawRectangleRounded(btnPick1P, 0.2f, 4, (activePicker == 1) ? Color{ 220, 110, 45, 255 } : Color{ 60, 42, 32, 255 });
+        DrawRectangleRoundedLinesEx(btnPick1P, 0.2f, 4, 1.5f, (activePicker == 1) ? GOLD : Color{ 140, 100, 75, 255 });
+        drawPickerLabel(Loc("CHỌN 1P", "SELECT 1P"), btnPick1P, (activePicker == 1) ? WHITE : LIGHTGRAY);
+
+        DrawRectangleRounded(btnPick2P, 0.2f, 4, (activePicker == 2) ? Color{ 40, 120, 200, 255 } : Color{ 35, 45, 60, 255 });
+        DrawRectangleRoundedLinesEx(btnPick2P, 0.2f, 4, 1.5f, (activePicker == 2) ? SKYBLUE : Color{ 100, 120, 140, 255 });
+        const char* p2PickTxt = isBotMode ? Loc("CHỌN BOT", "SELECT BOT") : Loc("CHỌN 2P", "SELECT 2P");
+        drawPickerLabel(p2PickTxt, btnPick2P, (activePicker == 2) ? WHITE : LIGHTGRAY);
+
+        // 4. THẺ 1PLAYER SIDE (Bên trái) - Sử dụng ảnh charX.png lớn
+        Rectangle p1Card = { 45, 52, 230, 240 };
+        DrawRectangleRounded({ p1Card.x + 3, p1Card.y + 3, p1Card.width, p1Card.height }, 0.08f, 6, Fade(BLACK, 0.45f));
+        DrawRectangleRounded(p1Card, 0.08f, 6, Color{ 52, 28, 20, 255 });
+        DrawRectangleRoundedLinesEx(p1Card, 0.08f, 6, (activePicker == 1) ? 2.5f : 1.5f, (activePicker == 1) ? GOLD : Color{ 140, 100, 75, 255 });
+
+        DrawText("1PLAYER SIDE [X]", (int)p1Card.x + (int)(p1Card.width - MeasureText("1PLAYER SIDE [X]", 10)) / 2, 62, 10, GOLD);
+        Rectangle p1Pic = { p1Card.x + 35, 84, 160, 148 };
+        DrawRectangleRec(p1Pic, Color{ 25, 15, 12, 255 });
+        if (texChars[_player1Char].id > 0) {
+            DrawTexturePro(texChars[_player1Char], { 0.0f, 0.0f, (float)texChars[_player1Char].width, (float)texChars[_player1Char].height }, p1Pic, { 0.0f, 0.0f }, 0.0f, WHITE);
+        }
+        DrawRectangleLinesEx(p1Pic, 2.0f, (activePicker == 1) ? GOLD : Color{ 140, 100, 75, 255 });
+
+        DrawText(GetCharName(_player1Char), (int)p1Card.x + (int)(p1Card.width - MeasureText(GetCharName(_player1Char), 13)) / 2, 242, 13, Color{ 255, 185, 60, 255 });
+        DrawText(GetCharTitle(_player1Char), (int)p1Card.x + (int)(p1Card.width - MeasureText(GetCharTitle(_player1Char), 10)) / 2, 266, 10, Color{ 220, 195, 165, 255 });
+
+        // 5. THẺ 2PLAYER / BOT SIDE (Bên phải) - Sử dụng ảnh charX.png lớn
+        Rectangle p2Card = { SCREEN_WIDTH - 275, 52, 230, 240 };
+        DrawRectangleRounded({ p2Card.x + 3, p2Card.y + 3, p2Card.width, p2Card.height }, 0.08f, 6, Fade(BLACK, 0.45f));
+        DrawRectangleRounded(p2Card, 0.08f, 6, Color{ 30, 38, 52, 255 });
+        DrawRectangleRoundedLinesEx(p2Card, 0.08f, 6, (activePicker == 2) ? 2.5f : 1.5f, (activePicker == 2) ? SKYBLUE : Color{ 140, 100, 75, 255 });
+
+        const char* p2Title = isBotMode ? "CPU / BOT SIDE [O]" : "2PLAYER SIDE [O]";
+        DrawText(p2Title, (int)p2Card.x + (int)(p2Card.width - MeasureText(p2Title, 10)) / 2, 62, 10, SKYBLUE);
+        Rectangle p2Pic = { p2Card.x + 35, 84, 160, 148 };
+        DrawRectangleRec(p2Pic, Color{ 15, 22, 32, 255 });
+        if (texChars[_player2Char].id > 0) {
+            DrawTexturePro(texChars[_player2Char], { 0.0f, 0.0f, (float)texChars[_player2Char].width, (float)texChars[_player2Char].height }, p2Pic, { 0.0f, 0.0f }, 0.0f, WHITE);
+        }
+        DrawRectangleLinesEx(p2Pic, 2.0f, (activePicker == 2) ? SKYBLUE : Color{ 140, 100, 75, 255 });
+
+        DrawText(GetCharName(_player2Char), (int)p2Card.x + (int)(p2Card.width - MeasureText(GetCharName(_player2Char), 13)) / 2, 242, 13, SKYBLUE);
+        DrawText(GetCharTitle(_player2Char), (int)p2Card.x + (int)(p2Card.width - MeasureText(GetCharTitle(_player2Char), 10)) / 2, 266, 10, Color{ 180, 215, 235, 255 });
+
+        // 6. DÒNG BANNER HƯỚNG DẪN THAO TÁC (Tách biệt hoàn toàn, không bị đè lên bất kỳ thành phần nào)
+        Rectangle guideBar = { 210, 308, 540, 28 };
+        DrawRectangleRounded(guideBar, 0.35f, 4, Color{ 35, 20, 15, 240 });
+        DrawRectangleRoundedLinesEx(guideBar, 0.35f, 4, 1.2f, Color{ 160, 115, 85, 220 });
+        const char* guideTxt = Loc("CHUỘT TRÁI: Chọn 1P  |  CHUỘT PHẢI: Chọn 2P / Bot", "LEFT CLICK: Pick 1P  |  RIGHT CLICK: Pick 2P / Bot");
+        DrawText(guideTxt, (int)guideBar.x + (540 - MeasureText(guideTxt, 9)) / 2, (int)guideBar.y + 9, 9, Color{ 250, 230, 200, 255 });
+
+        // 7. KHAY 6 Ô AVATAR HÀNG NGANG BÊN DƯỚI - SỬ DỤNG texCharAvas[i]
+        float boxSize = 62.0f;
+        float gap = 12.0f;
         float totalRowW = TOTAL_CHARS * boxSize + (TOTAL_CHARS - 1) * gap;
         float startX = (SCREEN_WIDTH - totalRowW) / 2.0f;
-        float rowY = 406.0f;
-        GlassPanel({ startX - 14, rowY - 12, totalRowW + 28, boxSize + 24 }, 28.0f, GLASS_DARK);
+        float rowY = 348.0f;
+
+        // Khay nhung nền sẫm sang trọng bao bọc 6 avatar
+        Rectangle rowPlate = { startX - 10, rowY - 6, totalRowW + 20, boxSize + 12 };
+        DrawRectangleRounded(rowPlate, 0.15f, 4, Color{ 38, 22, 16, 240 });
+        DrawRectangleRoundedLinesEx(rowPlate, 0.15f, 4, 1.5f, Color{ 140, 95, 70, 255 });
 
         int hoveredChar = -1;
         for (int i = 0; i < TOTAL_CHARS; i++) {
             Rectangle rBox = { startX + i * (boxSize + gap), rowY, boxSize, boxSize };
             bool h = CheckCollisionPointRec(mouse, rBox);
             if (h) hoveredChar = i;
-            float hs = GlassSpring(GlassRectId(rBox, 9), h ? 1.1f : 1.0f);
-            rBox = UIScaleRect(rBox, hs);
-            DrawImageRounded(texCharAvas[i], rBox, 18.0f);
 
-            auto badge = [&](float bx, float by, const char* txt, Color c) {
-                float bw = (float)MeasureText(txt, 10) + 12.0f;
-                GlassFill({ bx, by, bw, 18 }, 9.0f, c);
-                UIText(txt, bx + bw * 0.5f, by + 4, 10, WHITE, 1);
-            };
-            if (i == _player1Char) {
-                GlassStroke(rBox, 18.0f, 2.5f, UI_PINK);
-                badge(rBox.x + 4, rBox.y + 4, "1P", UI_PINK);
+            DrawRectangleRec(rBox, Color{ 20, 12, 10, 255 });
+
+            // Vẽ avatar nhỏ
+            if (texCharAvas[i].id > 0) {
+                DrawTexturePro(texCharAvas[i], { 0.0f, 0.0f, (float)texCharAvas[i].width, (float)texCharAvas[i].height }, rBox, { 0.0f, 0.0f }, 0.0f, WHITE);
             }
-            if (i == _player2Char) {
-                if (i != _player1Char) GlassStroke(rBox, 18.0f, 2.5f, UI_CYAN);
-                const char* t2 = isBotMode ? "CPU" : "2P";
-                badge(rBox.x + rBox.width - (float)MeasureText(t2, 10) - 16, rBox.y + rBox.height - 22, t2, UI_BLUE);
+
+            // Viền và nhãn 1P / 2P
+            if (i == _player1Char && i == _player2Char) {
+                DrawRectangleLinesEx(rBox, 3.0f, GOLD);
+                DrawRectangle((int)rBox.x, (int)rBox.y, 22, 14, Fade(BLACK, 0.8f));
+                DrawText("1P", (int)rBox.x + 3, (int)rBox.y + 2, 10, GOLD);
+                DrawRectangle((int)rBox.x + (int)rBox.width - 26, (int)rBox.y + (int)rBox.height - 14, 26, 14, Fade(BLACK, 0.8f));
+                DrawText(isBotMode ? "CPU" : "2P", (int)rBox.x + (int)rBox.width - 24, (int)rBox.y + (int)rBox.height - 12, 10, SKYBLUE);
             }
-            if (i != _player1Char && i != _player2Char) {
-                GlassStroke(rBox, 18.0f, h ? 2.0f : 1.0f, h ? Color{ 255, 255, 255, 210 } : Color{ 255, 255, 255, 50 });
+            else if (i == _player1Char) {
+                DrawRectangleLinesEx(rBox, 3.0f, GOLD);
+                DrawRectangle((int)rBox.x, (int)rBox.y, 22, 14, Color{ 220, 110, 45, 255 });
+                DrawText("1P", (int)rBox.x + 3, (int)rBox.y + 2, 10, WHITE);
+            }
+            else if (i == _player2Char) {
+                DrawRectangleLinesEx(rBox, 3.0f, SKYBLUE);
+                DrawRectangle((int)rBox.x, (int)rBox.y, 26, 14, Color{ 40, 120, 200, 255 });
+                DrawText(isBotMode ? "CPU" : "2P", (int)rBox.x + 3, (int)rBox.y + 2, 10, WHITE);
+            }
+            else if (h) {
+                DrawRectangleLinesEx(rBox, 2.5f, RAYWHITE);
+            }
+            else {
+                DrawRectangleLinesEx(rBox, 1.2f, Color{ 110, 80, 65, 255 });
             }
         }
 
-        // 5. Nút dưới cột giữa
-        Rectangle btnFight = { 300, 290, 360, 56 };
-        Rectangle btnBack  = { 390, 356, 180, 34 };
+        // 8. HÀNG NÚT DƯỚI: VÀO VÁN ĐẤU và QUAY LẠI
+        Rectangle btnFight = { (SCREEN_WIDTH - 240) / 2.0f, 440, 240, 48 };
+        Rectangle btnBack  = { 45, 444, 140, 44 };
+
         bool hFight = CheckCollisionPointRec(mouse, btnFight);
         bool hBack  = CheckCollisionPointRec(mouse, btnBack);
-        GlassButton(btnFight, Loc("Vào ván đấu  (Enter)", "Start match  (Enter)"), 18, hFight, GLASS_ACCENT);
-        GlassButton(btnBack, Loc("Quay lại", "Back"), 13, hBack, GLASS_CLEAR);
+
+        DrawRectangleRounded(btnFight, 0.2f, 4, hFight ? Color{ 230, 80, 40, 255 } : Color{ 180, 50, 30, 255 });
+        DrawRectangleRoundedLinesEx(btnFight, 0.2f, 4, 2.0f, GOLD);
+        DrawText(Loc("VÀO VÁN ĐẤU", "START MATCH"), (int)btnFight.x + (240 - MeasureText(Loc("VÀO VÁN ĐẤU", "START MATCH"), 14)) / 2, (int)btnFight.y + 17, 14, GOLD);
+
+        DrawRectangleRounded(btnBack, 0.2f, 4, hBack ? Color{ 180, 60, 40, 255 } : Color{ 60, 40, 30, 255 });
+        DrawRectangleRoundedLinesEx(btnBack, 0.2f, 4, 1.5f, Color{ 211, 176, 131, 255 });
+        DrawText(Loc("QUAY LẠI", "BACK"), (int)btnBack.x + (140 - MeasureText(Loc("QUAY LẠI", "BACK"), 11)) / 2, (int)btnBack.y + 16, 11, GOLD);
+
         GameEndDrawing();
 
         if (IsKeyPressed(KEY_ESCAPE)) {

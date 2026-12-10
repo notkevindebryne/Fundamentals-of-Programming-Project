@@ -1,5 +1,6 @@
 ﻿#include "MusicPlayer.h"
 #include "View.h"
+#include "PixelFx.h"
 
 // =====================================================================
 // MUSIC PLAYER - Cửa sổ nghe nhạc cổ điển (Retro Music Player)
@@ -51,6 +52,7 @@ static int currentSong = 0;
 static int playState = 0; // 0 = STOPPED, 1 = PLAYING, 2 = PAUSED
 static bool playerOpen = false;
 static bool justOpened = false;
+static double songStartedAt = 0.0; // để tăng âm lượng dần (fade-in) khi đổi bài
 
 static Music songMusic[SONG_COUNT];
 static bool songLoaded[SONG_COUNT];
@@ -106,7 +108,9 @@ static void PlaySong(int idx) {
     if (songLoaded[currentSong]) StopMusicStream(songMusic[currentSong]);
     currentSong = idx;
     if (songLoaded[currentSong]) {
+        SetMusicVolume(songMusic[currentSong], 0.0f);
         PlayMusicStream(songMusic[currentSong]);
+        songStartedAt = GetTime();
         playState = 1;
     }
     else {
@@ -215,26 +219,19 @@ void UpdateMusicPlayer() {
     }
 
     if (playState == 1 && songLoaded[currentSong]) {
+        // Âm lượng nhạc riêng (cài đặt), tăng dần 0.8s đầu và giảm dần 1.2s cuối bài
+        float vol = (float)gMusicVol / 100.0f;
+        float in = (float)((GetTime() - songStartedAt) / 0.8);
+        float left = GetMusicTimeLength(songMusic[currentSong]) - GetMusicTimePlayed(songMusic[currentSong]);
+        float out = left / 1.2f;
+        float k = in < out ? in : out;
+        if (k < 1.0f) vol *= (k > 0.0f ? k : 0.0f);
+        SetMusicVolume(songMusic[currentSong], vol);
         UpdateMusicStream(songMusic[currentSong]);
         if (!IsMusicStreamPlaying(songMusic[currentSong])) {
             MusicStep(1); // Tự động chuyển bài tiếp theo
         }
     }
-}
-
-// ---- Bố cục cửa sổ nhạc kiểu kính: bìa + điều khiển bên trái, danh sách cuộn bên phải ----
-static Rectangle MpWin()      { return { 110.0f, 50.0f, 740.0f, 440.0f }; }
-static Rectangle MpCover()    { Rectangle w = MpWin(); return { w.x + 32, w.y + 68, 240, 240 }; }
-static Rectangle MpListView() { Rectangle w = MpWin(); return { w.x + 304, w.y + 70, w.width - 332, w.height - 98 }; }
-static Rectangle MpClose()    { Rectangle w = MpWin(); return { w.x + w.width - 58, w.y + 16, 40, 40 }; }
-static Rectangle MpCtrl(int k) { Rectangle c = MpCover(); return { c.x + 6 + k * 84.0f, c.y + c.height + 48, 70, 44 }; } // 0 lùi, 1 phát, 2 tới
-static const float MP_ROW_H = 64.0f;
-static const unsigned MP_SCROLL_ID = 0x5C011u;
-static float gMpListOff = 0.0f;
-
-static Rectangle MpRow(int i) {
-    Rectangle v = MpListView();
-    return { v.x + 10, v.y + 10 + i * MP_ROW_H - gMpListOff, v.width - 34, MP_ROW_H - 8 };
 }
 
 void HandleMusicPlayerInput() {
@@ -248,25 +245,26 @@ void HandleMusicPlayerInput() {
         if (!down) justOpened = false;
         return;
     }
-    if (IsKeyPressed(KEY_SPACE)) MusicTogglePlayback();
-    if (IsKeyPressed(KEY_RIGHT)) MusicStep(1);
-    if (IsKeyPressed(KEY_LEFT)) MusicStep(-1);
+
     if (!clicked) return;
 
-    if (CheckCollisionPointRec(m, MpClose()) || !CheckCollisionPointRec(m, MpWin())) {
+    // Nút Play/Pause và đóng, cùng kích thước và căn hàng
+    Rectangle btnClose = Rc(PX + PW - 8 - 26, PY + 10, 26, 26);
+    Rectangle btnPlay = Rc((int)btnClose.x - 26 - 4, PY + 10, 26, 26);
+    if (CheckCollisionPointRec(m, btnClose)) {
         playerOpen = false;
         return;
     }
-    if (CheckCollisionPointRec(m, MpCtrl(0))) { MusicStep(-1); return; }
-    if (CheckCollisionPointRec(m, MpCtrl(1))) { MusicTogglePlayback(); return; }
-    if (CheckCollisionPointRec(m, MpCtrl(2))) { MusicStep(1); return; }
+    if (CheckCollisionPointRec(m, btnPlay)) {
+        MusicTogglePlayback();
+        return;
+    }
 
-    Rectangle v = MpListView();
-    if (!CheckCollisionPointRec(m, v) || m.x > v.x + v.width - 22) return; // vùng thanh cuộn
+    // Click danh sách bài hát
     for (int i = 0; i < SONG_COUNT; i++) {
-        if (CheckCollisionPointRec(m, MpRow(i))) {
-            if (i == currentSong) MusicTogglePlayback();
-            else { SelectSong(i); if (playState == 0) PlaySong(i); }
+        Rectangle row = Rc(PX + PAD_L + FRAME_B + 2, PY + LIST_Y + FRAME_B + 4 + ROW_H * i, CONTENT_W - 2 * FRAME_B - 4, ROW_H - 2);
+        if (CheckCollisionPointRec(m, row)) {
+            SelectSong(i);
             return;
         }
     }
@@ -275,93 +273,75 @@ void HandleMusicPlayerInput() {
 void DrawMusicPlayer() {
     if (!playerOpen) return;
     Vector2 mouse = GetGameMousePosition();
-    static double openedAt = 0.0;
-    if (justOpened) openedAt = GetTime();
 
-    DrawRectangle(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, Fade(Color{ 5, 6, 20, 255 }, 0.32f));
+    DrawRectangle(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, Fade(BLACK, 0.45f));
+    DrawRectangle(PX + 6, PY + 6, PW, PH, Fade(BLACK, 0.35f));
 
-    Rectangle win = MpWin();
-    GlassPanel(UIScaleRect(win, UIPopScale(openedAt)), 34.0f, GLASS_CLEAR);
-    UIText(Loc("Âm nhạc", "Music"), win.x + 30, win.y + 22, 24, WHITE);
+    Rectangle body = Rc(PX, PY + TITLE_H, PW, PH - TITLE_H);
+    BeginScissorMode((int)body.x, (int)body.y, (int)body.width, (int)body.height);
 
-    Rectangle btnClose = MpClose();
-    bool hClose = CheckCollisionPointRec(mouse, btnClose);
-    GlassButton(btnClose, "", 10, hClose, hClose ? GLASS_DANGER : GLASS_CLEAR);
-    Vector2 cc = { btnClose.x + 20.0f, btnClose.y + 20.0f };
-    DrawLineEx({ cc.x - 6, cc.y - 6 }, { cc.x + 6, cc.y + 6 }, 2.4f, WHITE);
-    DrawLineEx({ cc.x + 6, cc.y - 6 }, { cc.x - 6, cc.y + 6 }, 2.4f, WHITE);
+    if (texMpTile.width > 0 && texMpTile.height > 0) {
+        for (int y = 0; y < (int)body.height; y += texMpTile.height) {
+            for (int x = 0; x < (int)body.width; x += texMpTile.width) {
+                DrawTexture(texMpTile, (int)body.x + x, (int)body.y + y, WHITE);
+            }
+        }
+    }
+    else {
+        DrawRectangleRec(body, RAYWHITE);
+    }
 
-    // Ảnh bìa
-    Rectangle cover = MpCover();
-    if (coverLoaded[currentSong]) DrawImageRounded(songCover[currentSong], cover, 24.0f);
-    else GlassFill(cover, 24.0f, Color{ 255, 255, 255, 30 });
-    GlassStroke(cover, 24.0f, 1.0f, Color{ 255, 255, 255, 60 });
+    EndScissorMode();
+    DrawRectangleLinesEx(body, 2.0f, COL_BORDER);
 
-    // Tên bài, ca sĩ, thời gian, thanh tiến trình
-    float tx = cover.x;
-    UIText(songs[currentSong].title, tx, cover.y + cover.height + 6, 17, WHITE, 0, cover.width - 90);
+    // Tiêu đề & 2 nút
+    DrawNineSlice(texMpTitle, Rc(PX, PY, PW, TITLE_H), 14, 0, 14, 0);
+    DrawMpText("MUSIC PLAYER", PX + 14, PY + 15, COL_TEXT_LIGHT);
+
+    Rectangle btnClose = Rc(PX + PW - 8 - 26, PY + 10, 26, 26);
+    Rectangle btnPlay = Rc((int)btnClose.x - 26 - 4, PY + 10, 26, 26);
+    Rectangle buttonSource = { 0.0f, 0.0f, (float)texMpPlay.width, (float)texMpPlay.height };
+    bool isPlayHovered = CheckCollisionPointRec(mouse, btnPlay);
+    bool isCloseHovered = CheckCollisionPointRec(mouse, btnClose);
+    DrawTexturePro(isPlayHovered ? texMpPlayHover : texMpPlay, buttonSource, btnPlay, { 0.0f, 0.0f }, 0.0f, WHITE);
+    DrawTexture(texMpClose, (int)btnClose.x, (int)btnClose.y, isCloseHovered ? Color{ 225, 200, 170, 255 } : WHITE);
+
+    // Khung ảnh bìa
+    DrawNineSlice(texMpFrame, Rc(PX + PAD_L, PY + ART_Y, CONTENT_W, ART_H), FRAME_B, FRAME_B, FRAME_B, FRAME_B);
+    Rectangle cover = Rc(PX + PAD_L + FRAME_B, PY + ART_Y + FRAME_B, CONTENT_W - 2 * FRAME_B, ART_H - 2 * FRAME_B);
+    if (coverLoaded[currentSong]) {
+        DrawStretch(songCover[currentSong], cover);
+    }
+    else {
+        DrawRectangleRec(cover, Color{ 222, 200, 165, 255 });
+    }
+
+    // Thông tin bài hát
+    DrawNineSlice(texMpInfo, Rc(PX + PAD_L, PY + INFO_Y, CONTENT_W, INFO_H), 11, 10, 11, 10);
+    int tx = PX + PAD_L + 16;
+    float maxW = CONTENT_W - 32;
+    DrawMpText(FitText(songs[currentSong].title, maxW), tx, PY + INFO_Y + 11, COL_TEXT_DARK);
+
     string timeStr = "";
-    float prog = 0.0f;
     if (songLoaded[currentSong]) {
-        int tp = (int)GetMusicTimePlayed(songMusic[currentSong]);
+        int t = (int)GetMusicTimePlayed(songMusic[currentSong]);
         int len = (int)GetMusicTimeLength(songMusic[currentSong]);
-        if (tp > len) tp = len;
-        if (len > 0) prog = (float)tp / (float)len;
-        timeStr = TextFormat("%d:%02d / %d:%02d", tp / 60, tp % 60, len / 60, len % 60);
+        if (t > len) t = len;
+        timeStr = TextFormat("%d:%02d/%d:%02d", t / 60, t % 60, len / 60, len % 60);
     }
-    if (!timeStr.empty()) UIText(timeStr.c_str(), cover.x + cover.width, cover.y + cover.height + 9, 11, UI_TEXT2, 2);
-    Rectangle track = { tx, cover.y + cover.height + 36, cover.width, 5 };
-    GlassFill(track, 2.5f, Color{ 255, 255, 255, 45 });
-    if (prog > 0.0f) GlassFill({ track.x, track.y, track.width * prog, track.height }, 2.5f, WHITE);
-
-    // Nút lùi / phát / tới
-    for (int k = 0; k < 3; k++) {
-        Rectangle r = MpCtrl(k);
-        bool h = CheckCollisionPointRec(mouse, r);
-        GlassButton(r, "", 10, h, (k == 1) ? GLASS_ACCENT : GLASS_CLEAR);
-        Vector2 c = { r.x + r.width * 0.5f, r.y + r.height * 0.5f };
-        if (k == 1) {
-            if (playState == 1) {
-                DrawRectangleRec({ c.x - 7.0f, c.y - 8.0f, 5.0f, 16.0f }, WHITE);
-                DrawRectangleRec({ c.x + 2.0f, c.y - 8.0f, 5.0f, 16.0f }, WHITE);
-            } else {
-                DrawTriangle({ c.x - 6.0f, c.y - 9.0f }, { c.x - 6.0f, c.y + 9.0f }, { c.x + 9.0f, c.y }, WHITE);
-            }
-        } else {
-            float d = (k == 0) ? -1.0f : 1.0f;
-            for (int j = 0; j < 2; j++) {
-                float ox = c.x + d * (j * 8.0f - 4.0f);
-                if (d > 0) DrawTriangle({ ox - 5, c.y - 7 }, { ox - 5, c.y + 7 }, { ox + 5, c.y }, WHITE);
-                else DrawTriangle({ ox + 5, c.y - 7 }, { ox - 5, c.y }, { ox + 5, c.y + 7 }, WHITE);
-            }
-        }
+    float timeW = timeStr.empty() ? 0.0f : MeasureTextFx(fontPixel, timeStr.c_str(), (float)MP_FONT, MP_SPACING).x;
+    DrawMpText(FitText(songs[currentSong].artist, maxW - timeW - 12), tx, PY + INFO_Y + 26, COL_TEXT_MID);
+    if (!timeStr.empty()) {
+        DrawMpText(timeStr, tx + (int)(maxW - timeW), PY + INFO_Y + 26, COL_TEXT_MID);
     }
 
-    // Danh sách bài hát có thanh cuộn
-    Rectangle view = MpListView();
-    GlassPanel(view, 24.0f, GLASS_DARK);
-    float contentH = 20.0f + SONG_COUNT * MP_ROW_H;
-    gMpListOff = GlassScrollBegin(MP_SCROLL_ID, view, contentH);
-    int hot = -1;
+    // Danh sách bài hát (Đều đặn, không cần thanh cuộn)
+    DrawNineSlice(texMpFrame, Rc(PX + PAD_L, PY + LIST_Y, CONTENT_W, LIST_H), FRAME_B, FRAME_B, FRAME_B, FRAME_B);
     for (int i = 0; i < SONG_COUNT; i++) {
-        Rectangle row = MpRow(i);
-        bool hov = CheckCollisionPointRec(mouse, row) && CheckCollisionPointRec(mouse, view);
-        if (hov) hot = i;
-        if (i == currentSong) GlassFill(row, 16.0f, Color{ 10, 132, 255, 150 });
-        Rectangle thumb = { row.x + 8, row.y + 6, row.height - 12, row.height - 12 };
-        if (coverLoaded[i]) DrawImageRounded(songCover[i], thumb, 10.0f);
-        else GlassFill(thumb, 10.0f, Color{ 255, 255, 255, 40 });
-        UIText(songs[i].title, thumb.x + thumb.width + 14, row.y + 10, 16, WHITE, 0, row.width - thumb.width - 80);
-        UIText(songs[i].artist, thumb.x + thumb.width + 14, row.y + 33, 11, (i == currentSong) ? Color{ 255, 255, 255, 210 } : UI_TEXT2);
-        if (i == currentSong && playState == 1) {
-            for (int k = 0; k < 3; k++) {
-                float hgt = 5.0f + 10.0f * (0.5f + 0.5f * sinf((float)GetTime() * 8.0f + k * 1.7f));
-                DrawRectangleRec({ row.x + row.width - 34.0f + k * 7.0f, row.y + row.height * 0.5f + 8.0f - hgt, 4.0f, hgt }, WHITE);
-            }
-        }
+        Rectangle row = Rc(PX + PAD_L + FRAME_B + 2, PY + LIST_Y + FRAME_B + 4 + ROW_H * i, CONTENT_W - 2 * FRAME_B - 4, ROW_H - 2);
+        if (i == currentSong) DrawRectangleRec(row, COL_ROW_NOW);
+        else if (CheckCollisionPointRec(mouse, row)) DrawRectangleRec(row, COL_ROW_HOVER);
+        string label = string(TextFormat("%d. ", i + 1)) + songs[i].title;
+        DrawMpText(FitText(label, row.width - 20), (int)row.x + 8, (int)row.y + 8, COL_TEXT_DARK);
     }
-    GlassSelection(0x5C012u, hot >= 0 ? MpRow(hot) : MpRow(currentSong), 16.0f, hot >= 0 && hot != currentSong);
-    GlassScrollEnd(MP_SCROLL_ID, view, contentH);
-    UIText(Loc("Space: phát / dừng  ·  ← →: đổi bài  ·  ESC: đóng", "Space: play / stop  ·  ← →: change song  ·  ESC: close"),
-           win.x + win.width * 0.5f, win.y + win.height - 22, 10, UI_TEXT2, 1);
 }

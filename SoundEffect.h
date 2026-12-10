@@ -15,3 +15,7 @@ void PlaySfxClick();  // Tiếng click nút menu/UI
 void PlaySfxTick();   // Tiếng tích tắc đếm ngược 5 giây cuối
 void StopSfxTick();   // Dừng tiếng tích tắc khi đánh cờ hoặc chuyển lượt
 void PlaySfxWin();    // Tiếng âm thanh kết thúc trận / thắng cuộc / đầu hàng
+void PlaySfxHover();       // Rê chuột vào nút
+void PlaySfxError();       // Bấm nút đang bị khóa
+void PlaySfxLevelUp();     // Nhân vật lên cấp
+void PlaySfxAchievement(); // Mở khóa thành tích

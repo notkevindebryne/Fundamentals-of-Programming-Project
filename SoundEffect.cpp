@@ -1,4 +1,5 @@
 ﻿#include "SoundEffect.h"
+#include "PixelFx.h"
 #include <cmath>
 #include <cstdlib>
 
@@ -6,6 +7,12 @@ static Sound sndPlace;
 static Sound sndClick;
 static Sound sndTick;
 static Sound sndWin;
+static Sound sndHover;
+static Sound sndError;
+static Sound sndLevel;
+static Sound sndAch;
+
+static float SfxVol() { return (float)gSfxVol / 100.0f; }
 static bool soundsLoaded = false;
 
 // Tạo sóng âm thanh tự sinh (Procedural PCM 16-bit Mono 44100Hz)
@@ -21,6 +28,14 @@ static Sound GenerateProceduralSound(int type) {
     duration = 0.05f; // Tiếng tích tắc đếm ngược
   else if (type == 4)
     duration = 1.2f; // Tiếng thắng cuộc (chuỗi hợp âm vinh quang)
+  else if (type == 5)
+    duration = 0.03f; // Tiếng rê chuột qua nút (rất nhẹ)
+  else if (type == 6)
+    duration = 0.14f; // Tiếng báo lỗi (nút bị khóa)
+  else if (type == 7)
+    duration = 0.5f; // Lên cấp
+  else if (type == 8)
+    duration = 0.7f; // Mở khóa thành tích
 
   unsigned int frameCount = (unsigned int)(sampleRate * duration);
   short *samples = (short *)malloc(frameCount * sizeof(short));
@@ -65,6 +80,28 @@ static Sound GenerateProceduralSound(int type) {
                                     expf(-(t - 0.45f) * 2.0f)
                               : 0.0f; // C6
       val = (n1 + n2 + n3 + n4) * 0.35f * env;
+    } else if (type == 5) {
+      // Tick 8-bit rất ngắn
+      float env = expf(-t * 160.0f);
+      val = (sinf(2.0f * PI_VAL * 1800.0f * t) > 0 ? 1.0f : -1.0f) * env * 0.12f;
+    } else if (type == 6) {
+      // Buzz trầm sóng vuông
+      float env = expf(-t * 18.0f);
+      val = (sinf(2.0f * PI_VAL * 140.0f * t) > 0 ? 1.0f : -1.0f) * env * 0.25f;
+    } else if (type == 7) {
+      // Arpeggio 8-bit đi lên: C E G C
+      const float notes[4] = {523.25f, 659.25f, 783.99f, 1046.5f};
+      int k = (int)(t / 0.09f);
+      if (k > 3) k = 3;
+      float local = t - k * 0.09f;
+      float env = expf(-local * 9.0f) * (k == 3 ? expf(-(t - 0.27f) * 4.0f) : 1.0f);
+      val = (sinf(2.0f * PI_VAL * notes[k] * t) > 0 ? 1.0f : -1.0f) * env * 0.22f;
+    } else if (type == 8) {
+      // Chuông 2 nốt G5 -> D6
+      float n1 = sinf(2.0f * PI_VAL * 783.99f * t) * expf(-t * 6.0f);
+      float n2 = (t >= 0.12f) ? sinf(2.0f * PI_VAL * 1174.66f * t) * expf(-(t - 0.12f) * 4.0f) : 0.0f;
+      float sh = sinf(2.0f * PI_VAL * 2349.3f * t) * expf(-t * 12.0f) * 0.2f;
+      val = (n1 * 0.5f + n2 * 0.6f + sh) * 0.6f;
     }
 
     // Clamp biên độ âm thanh 16-bit
@@ -124,6 +161,11 @@ void LoadSoundEffects() {
   else
     sndWin = GenerateProceduralSound(4);
 
+  sndHover = GenerateProceduralSound(5);
+  sndError = GenerateProceduralSound(6);
+  sndLevel = GenerateProceduralSound(7);
+  sndAch = GenerateProceduralSound(8);
+
   soundsLoaded = true;
 }
 
@@ -134,6 +176,10 @@ void UnloadSoundEffects() {
   UnloadSound(sndClick);
   UnloadSound(sndTick);
   UnloadSound(sndWin);
+  UnloadSound(sndHover);
+  UnloadSound(sndError);
+  UnloadSound(sndLevel);
+  UnloadSound(sndAch);
   soundsLoaded = false;
 }
 
@@ -143,12 +189,14 @@ void PlaySfxPlace() {
   SetSoundPitch(sndPlace,
                 0.95f + (float)(rand() % 10) *
                             0.01f); // Biến thiên cao độ nhẹ để nghe tự nhiên
+  SetSoundVolume(sndPlace, SfxVol());
   PlaySound(sndPlace);
 }
 
 void PlaySfxClick() {
   if (!_sound || !soundsLoaded)
     return;
+  SetSoundVolume(sndClick, SfxVol());
   PlaySound(sndClick);
 }
 
@@ -158,6 +206,7 @@ void PlaySfxTick() {
   if (IsSoundPlaying(sndTick)) {
     StopSound(sndTick);
   }
+  SetSoundVolume(sndTick, SfxVol());
   PlaySound(sndTick);
 }
 
@@ -173,5 +222,22 @@ void PlaySfxWin() {
   if (!_sound || !soundsLoaded)
     return;
   StopSfxTick(); // Dừng tiếng tick đếm ngược nếu trận đấu kết thúc
+  SetSoundVolume(sndWin, SfxVol());
   PlaySound(sndWin);
 }
+
+static void PlayGen(Sound& s) {
+  if (!_sound || !soundsLoaded)
+    return;
+  SetSoundVolume(s, SfxVol());
+  PlaySound(s);
+}
+void PlaySfxHover() {
+  // Không chồng tiếng rê chuột lên nhau
+  if (soundsLoaded && IsSoundPlaying(sndHover))
+    return;
+  PlayGen(sndHover);
+}
+void PlaySfxError() { PlayGen(sndError); }
+void PlaySfxLevelUp() { PlayGen(sndLevel); }
+void PlaySfxAchievement() { PlayGen(sndAch); }

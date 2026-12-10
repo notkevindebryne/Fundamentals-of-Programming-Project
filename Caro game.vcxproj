@@ -160,7 +160,6 @@
     <ClCompile Include="Bot.cpp" />
     <ClCompile Include="CharacterSelect.cpp" />
     <ClCompile Include="Control.cpp" />
-    <ClCompile Include="Glass.cpp" />
     <ClCompile Include="Language.cpp" />
     <ClCompile Include="LoadGame.cpp" />
     <ClCompile Include="Model.cpp" />
@@ -170,6 +169,7 @@
     <ClCompile Include="Settings.cpp" />
     <ClCompile Include="SoundEffect.cpp" />
     <ClCompile Include="Timer.cpp" />
+    <ClCompile Include="PixelFx.cpp" />
     <ClCompile Include="View.cpp" />
     <ClCompile Include="main.cpp" />
   </ItemGroup>
@@ -178,7 +178,6 @@
     <ClInclude Include="CharacterSelect.h" />
     <ClInclude Include="config.h" />
     <ClInclude Include="Control.h" />
-    <ClInclude Include="Glass.h" />
     <ClInclude Include="Language.h" />
     <ClInclude Include="LoadGame.h" />
     <ClInclude Include="Model.h" />
@@ -188,6 +187,7 @@
     <ClInclude Include="Settings.h" />
     <ClInclude Include="SoundEffect.h" />
     <ClInclude Include="Timer.h" />
+    <ClInclude Include="PixelFx.h" />
     <ClInclude Include="View.h" />
   </ItemGroup>
   <ItemGroup>

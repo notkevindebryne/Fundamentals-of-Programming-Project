@@ -214,8 +214,12 @@ static bool loadLegacy(ifstream& inFile) {
         _lastCol = -1;
     }
     for (int i = 0; i < boardsize; i++)
-        for (int j = 0; j < boardsize; j++)
-            inFile >> _a[i][j].c;
+        for (int j = 0; j < boardsize; j++) {
+            int v = 0;
+            // File hỏng / không phải file lưu: dừng lại, không nạp dữ liệu rác lên bàn cờ
+            if (!(inFile >> v) || v < -1 || v > 1) { resetdata(); return false; }
+            _a[i][j].c = v;
+        }
     _botDiff = -1;
     return true;
 }
@@ -235,7 +239,7 @@ bool loadGameData(const string& filename) {
     if (header != "CARO2") {
         inFile.clear();
         inFile.seekg(start);
-        loadLegacy(inFile);
+        if (!loadLegacy(inFile)) return false;
     }
     else {
         int size = 12, mode = -1, c1 = 0, c2 = 1, timeLimit = 15, block2 = 1;

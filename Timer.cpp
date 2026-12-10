@@ -55,14 +55,14 @@ void DrawTotalTimeUI(int posY) {
     int m = totalS / 60;
     int s = totalS % 60;
     const char* str = TextFormat("%s: %02d:%02d", Loc("Thời gian", "Match Time"), m, s);
-    int tw = MeasureText(str, 14);
+    int tw = MeasureText(str, 18);
     int posX = (SCREEN_WIDTH - tw) / 2;
 
     // Nền nhẹ phía sau chữ để dễ nhìn
-    Rectangle bg = { (float)posX - 16.0f, (float)posY - 6.0f, (float)tw + 32.0f, 28.0f };
+    Rectangle bg = { (float)posX - 12.0f, (float)posY - 4.0f, (float)tw + 24.0f, 26.0f };
     DrawRectangleRounded(bg, 0.3f, 4, Color{ 48, 30, 22, 220 });
     DrawRectangleRoundedLinesEx(bg, 0.3f, 4, 1.2f, Color{ 211, 176, 131, 200 });
-    DrawText(str, posX, posY, 14, GOLD);
+    DrawText(str, posX, posY, 18, GOLD);
 }
 
 void DrawTurnTimerBar(int posX, int posY, int width) {
