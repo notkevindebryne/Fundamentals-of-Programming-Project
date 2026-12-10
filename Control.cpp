@@ -6,7 +6,24 @@
 #include "MusicPlayer.h"
 #include "Replay.h"
 #include "SoundEffect.h"
+#include "PixelFx.h"
 #include <cmath>
+
+bool gUsedUndo = false; // ván hiện tại có dùng Đi lại không (thành tích "Không hối tiếc")
+
+// Hiệu ứng khi đặt quân: tia lửa pixel theo màu phe + tự lưu ván dở
+static void OnStonePlaced(int r, int c, bool isX) {
+    Vector2 center = { (float)BOARD_OFFSET_X + c * CELL_SIZE + CELL_SIZE * 0.5f,
+                       (float)BOARD_OFFSET_Y + r * CELL_SIZE + CELL_SIZE * 0.5f };
+    FxEmitBurst(center, isX ? Color{ 255, 120, 60, 255 } : Color{ 90, 170, 255, 255 }, 10, 120.0f, 3.0f);
+    FxShake(0.08f);
+}
+
+static void AutoSave() {
+    if (_winner == 2 && !_moveHistory.empty()) {
+        if (!saveGameData("autosave.txt")) TraceLog(LOG_WARNING, "Tu luu that bai");
+    }
+}
 
 static bool HandleGameOverFlow() {
     while (true) {
@@ -33,6 +50,8 @@ void startgame() {
     gBotThinking = false;
     resetdata();
     ResetGameClock();
+    gUsedUndo = false;
+    FxClear();
 }
 
 void exitgame() {
@@ -81,6 +100,8 @@ static void RunMatch(bool botMode, bool resume) {
         BotCancel();
         gBotThinking = false;
         ResetGameClock(); // Đặt lại đồng hồ ván và đồng hồ lượt khi tải ván đã lưu
+        gUsedUndo = false;
+        FxClear();
     }
     StartScreenFade();
     ShowToast(Loc("U: Đi lại | R: Đi tới | ESC: Tạm dừng",
@@ -109,13 +130,14 @@ static void RunMatch(bool botMode, bool resume) {
         bool click = mouseReady && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
 
         // Bấm ESC để mở màn hình tạm dừng
-        if (IsKeyPressed(KEY_ESCAPE)) {
+        if (InputPressed(KEY_ESCAPE)) {
             int choice = pausescreen();
             mouseReady = false;
             if (choice == 2) {
                 BotCancel();
                 gBotThinking = false;
                 exitconfirmscreen();
+                remove(SAVE_DIR "/autosave.txt"); // thoát có chủ đích (đã được hỏi lưu)
                 exitgame();
                 return;
             }
@@ -144,23 +166,22 @@ static void RunMatch(bool botMode, bool resume) {
                 _Y = mouseRow;
             }
 
-            if (IsKeyPressed(KEY_W) || IsKeyPressed(KEY_UP)) moveup();
-            if (IsKeyPressed(KEY_S) || IsKeyPressed(KEY_DOWN)) movedown();
-            if (IsKeyPressed(KEY_A) || IsKeyPressed(KEY_LEFT)) moveleft();
-            if (IsKeyPressed(KEY_D) || IsKeyPressed(KEY_RIGHT)) moveright();
+            // Giữ phím để di chuyển liên tục; tay cầm dùng D-pad
+            if (InputPressed(KEY_W) || InputPressed(KEY_UP)) moveup();
+            if (InputPressed(KEY_S) || InputPressed(KEY_DOWN)) movedown();
+            if (InputPressed(KEY_A) || InputPressed(KEY_LEFT)) moveleft();
+            if (InputPressed(KEY_D) || InputPressed(KEY_RIGHT)) moveright();
 
             if (gameEnd == 2) {
                 // ĐI LẠI (U)
-                if (IsKeyPressed(KEY_U) || (click && CheckCollisionPointRec(mouse, GetGameButtonRect(0)))) {
-                    PlaySfxClick();
-                    if (undoMove(botMode)) ResetTurnTimer();
-                    else ShowToast(Loc("Không còn nước để đi lại", "Nothing to undo"));
+                if (InputPressed(KEY_U) || (click && CheckCollisionPointRec(mouse, GetGameButtonRect(0)))) {
+                    if (undoMove(botMode)) { PlaySfxClick(); ResetTurnTimer(); gUsedUndo = true; AutoSave(); }
+                    else { PlaySfxError(); ShowToast(Loc("Không còn nước để đi lại", "Nothing to undo")); }
                 }
                 // ĐI TỚI (R)
-                else if (IsKeyPressed(KEY_R) || (click && CheckCollisionPointRec(mouse, GetGameButtonRect(1)))) {
-                    PlaySfxClick();
-                    if (redoMove(botMode)) { PlaySfxPlace(); ResetTurnTimer(); }
-                    else ShowToast(Loc("Không có nước để đi tới", "Nothing to redo"));
+                else if (InputPressed(KEY_R) || (click && CheckCollisionPointRec(mouse, GetGameButtonRect(1)))) {
+                    if (redoMove(botMode)) { PlaySfxClick(); PlaySfxPlace(); ResetTurnTimer(); AutoSave(); }
+                    else { PlaySfxError(); ShowToast(Loc("Không có nước để đi tới", "Nothing to redo")); }
                 }
                 // ĐẦU HÀNG (có hỏi xác nhận)
                 else if (click && CheckCollisionPointRec(mouse, GetGameButtonRect(2))) {
@@ -173,16 +194,22 @@ static void RunMatch(bool botMode, bool resume) {
                     mouseReady = false;
                 }
                 // ĐÁNH CỜ: Enter/Space hoặc click trái lên bàn cờ
-                else if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE) || (click && onBoard)) {
+                else if (InputPressed(KEY_ENTER) || InputPressed(KEY_SPACE) || (click && onBoard)) {
                     int r = (click && onBoard) ? mouseRow : _Y;
                     int c = (click && onBoard) ? mouseCol : _X;
+                    bool isX = _turn;
                     if (checkboard(r, c) != 0) {
                         _X = c;
                         _Y = r;
                         PlaySfxPlace();
+                        OnStonePlaced(r, c, isX);
                         ResetTurnTimer();
                         gameEnd = finish(testboard());
+                        if (gameEnd == 2) AutoSave();
                         if (gameEnd == 2 && botMode) botStartTime = GetTime();
+                    }
+                    else if (_a[r][c].c != 0) {
+                        PlaySfxError(); // ô đã có quân
                     }
                 }
             }
@@ -209,8 +236,10 @@ static void RunMatch(bool botMode, bool resume) {
                         _X = c;
                         _Y = r;
                         PlaySfxPlace();
+                        OnStonePlaced(r, c, false);
                         ResetTurnTimer();
                         gameEnd = finish(testboard());
+                        if (gameEnd == 2) AutoSave();
                     }
                 }
             }

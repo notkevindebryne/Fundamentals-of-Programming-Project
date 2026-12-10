@@ -1,5 +1,6 @@
 ﻿#include "MusicPlayer.h"
 #include "View.h"
+#include "PixelFx.h"
 
 // =====================================================================
 // MUSIC PLAYER - Cửa sổ nghe nhạc cổ điển (Retro Music Player)
@@ -51,6 +52,7 @@ static int currentSong = 0;
 static int playState = 0; // 0 = STOPPED, 1 = PLAYING, 2 = PAUSED
 static bool playerOpen = false;
 static bool justOpened = false;
+static double songStartedAt = 0.0; // để tăng âm lượng dần (fade-in) khi đổi bài
 
 static Music songMusic[SONG_COUNT];
 static bool songLoaded[SONG_COUNT];
@@ -106,7 +108,9 @@ static void PlaySong(int idx) {
     if (songLoaded[currentSong]) StopMusicStream(songMusic[currentSong]);
     currentSong = idx;
     if (songLoaded[currentSong]) {
+        SetMusicVolume(songMusic[currentSong], 0.0f);
         PlayMusicStream(songMusic[currentSong]);
+        songStartedAt = GetTime();
         playState = 1;
     }
     else {
@@ -215,6 +219,14 @@ void UpdateMusicPlayer() {
     }
 
     if (playState == 1 && songLoaded[currentSong]) {
+        // Âm lượng nhạc riêng (cài đặt), tăng dần 0.8s đầu và giảm dần 1.2s cuối bài
+        float vol = (float)gMusicVol / 100.0f;
+        float in = (float)((GetTime() - songStartedAt) / 0.8);
+        float left = GetMusicTimeLength(songMusic[currentSong]) - GetMusicTimePlayed(songMusic[currentSong]);
+        float out = left / 1.2f;
+        float k = in < out ? in : out;
+        if (k < 1.0f) vol *= (k > 0.0f ? k : 0.0f);
+        SetMusicVolume(songMusic[currentSong], vol);
         UpdateMusicStream(songMusic[currentSong]);
         if (!IsMusicStreamPlaying(songMusic[currentSong])) {
             MusicStep(1); // Tự động chuyển bài tiếp theo

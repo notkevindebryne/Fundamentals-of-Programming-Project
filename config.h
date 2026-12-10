@@ -99,3 +99,16 @@ inline Vector2 MeasureTextFx(Font font, const char *text, float size,
              (float)(fontSize), 1.0f, __VA_ARGS__)
 #define MeasureText(text, fontSize)                                              \
   ((int)MeasureTextFx(fontPixel, text, (float)(fontSize), 1.0f).x)
+
+// ---------------------------------------------------------------------------
+// KHUNG PIXEL: mọi khung bo tròn cũ được vẽ lại thành khối góc bậc thang
+// (đúng chất pixel, nét sắc), kèm hover sáng / nhấn lõm cho các nút.
+// PixelFx.cpp tự vẽ bằng hàm gốc nên định nghĩa PIXEL_NO_HOOKS.
+// ---------------------------------------------------------------------------
+#ifndef PIXEL_NO_HOOKS
+void PixelHookRounded(Rectangle r, float roundness, int segments, Color c);
+void PixelHookRoundedLines(Rectangle r, float roundness, int segments,
+                           float thick, Color c);
+#define DrawRectangleRounded PixelHookRounded
+#define DrawRectangleRoundedLinesEx PixelHookRoundedLines
+#endif

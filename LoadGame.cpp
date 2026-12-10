@@ -38,7 +38,29 @@ void OpenLoadGameScreen() {
 
     bool mouseReady = false;
 
+    // Đọc danh sách file 1 lần (và sau khi xoá) thay vì quét ổ đĩa mỗi khung hình
+    vector<string> allFiles;
+    auto refreshFiles = [&]() {
+        allFiles.clear();
+        FilePathList files = LoadDirectoryFiles(SAVE_DIR);
+        for (unsigned int i = 0; i < files.count; i++) {
+            string p = files.paths[i];
+            if (p.size() > 4 && p.compare(p.size() - 4, 4, ".txt") == 0) allFiles.push_back(p);
+        }
+        UnloadDirectoryFiles(files);
+        // Ván tự lưu luôn nằm đầu danh sách
+        stable_sort(allFiles.begin(), allFiles.end(), [](const string& a, const string& b) {
+            bool aa = string(GetFileName(a.c_str())) == "autosave.txt";
+            bool bb = string(GetFileName(b.c_str())) == "autosave.txt";
+            return aa && !bb;
+        });
+    };
+    refreshFiles();
+    double lastRefresh = GetTime();
+
     while (!WindowShouldClose()) {
+        // Làm mới nhẹ mỗi 2 giây phòng khi file được thêm từ ngoài
+        if (GetTime() - lastRefresh > 2.0) { refreshFiles(); lastRefresh = GetTime(); }
         cursorBlink++;
         Vector2 mouse = GetGameMousePosition();
 
@@ -46,16 +68,6 @@ void OpenLoadGameScreen() {
             mouseReady = true;
         }
 
-        // Đọc danh sách file từ thư mục saves/
-        FilePathList files = LoadDirectoryFiles(SAVE_DIR);
-        vector<string> allFiles;
-        for (unsigned int i = 0; i < files.count; i++) {
-            string p = files.paths[i];
-            if (p.find(".txt") != string::npos) {
-                allFiles.push_back(p);
-            }
-        }
-        UnloadDirectoryFiles(files);
 
         // Lọc theo từ khóa tìm kiếm
         vector<string> filteredFiles;
@@ -151,6 +163,7 @@ void OpenLoadGameScreen() {
                 DrawRectangleRoundedLinesEx(row, 0.15f, 4, 1.0f, isSelected ? GOLD : Color{ 120, 90, 75, 255 });
 
                 string fname = GetFileName(filteredFiles[i].c_str());
+                if (fname == "autosave.txt") fname = Loc("[TỰ LƯU] Ván đang dở", "[AUTOSAVE] Unfinished match");
                 const char* rowText = TextFormat("%d.  %s", i + 1, fname.c_str());
                 int rowFontSize = FitTextFontSize(rowText, 16, 9, (int)row.width - 30);
                 DrawText(rowText, 260, (int)(row.y + (row.height - rowFontSize) / 2), rowFontSize, isSelected ? WHITE : RAYWHITE);
@@ -286,7 +299,10 @@ void OpenLoadGameScreen() {
                     else PvP(true);
                 }
                 else {
-                    ShowToast(Loc("Không đọc được file", "Could not read file"));
+                    TraceLog(LOG_WARNING, "File luu loi: %s", chosenFile.c_str());
+                    PlaySfxError();
+                    ShowToast(Loc("File lưu bị hỏng hoặc không hợp lệ", "Save file is corrupt or invalid"));
+                    continue; // ở lại màn hình để chọn file khác
                 }
                 return;
             }
@@ -295,8 +311,10 @@ void OpenLoadGameScreen() {
             if (hDelete && canLoad) {
                 PlaySfxClick();
                 string chosenFile = filteredFiles[selectedIdx];
-                remove(chosenFile.c_str());
+                if (remove(chosenFile.c_str()) == 0) ShowToast(Loc("Đã xóa file", "File deleted"));
+                else { PlaySfxError(); ShowToast(Loc("Không xóa được file", "Could not delete file")); }
                 selectedIdx = -1;
+                refreshFiles();
             }
 
             // Bấm QUAY LẠI

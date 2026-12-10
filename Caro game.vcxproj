@@ -169,6 +169,7 @@
     <ClCompile Include="Settings.cpp" />
     <ClCompile Include="SoundEffect.cpp" />
     <ClCompile Include="Timer.cpp" />
+    <ClCompile Include="PixelFx.cpp" />
     <ClCompile Include="View.cpp" />
     <ClCompile Include="main.cpp" />
   </ItemGroup>
@@ -186,6 +187,7 @@
     <ClInclude Include="Settings.h" />
     <ClInclude Include="SoundEffect.h" />
     <ClInclude Include="Timer.h" />
+    <ClInclude Include="PixelFx.h" />
     <ClInclude Include="View.h" />
   </ItemGroup>
   <ItemGroup>
