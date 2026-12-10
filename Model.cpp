@@ -1,69 +1,64 @@
-#include "config.h"
+﻿#include "Model.h"
+#include <sstream>
 
-// ==========================================
-// ĐỊNH NGHĨA CÁC BIẾN TOÀN CỤC (MODEL)
-// ==========================================
-bool _turn;         // true: Lượt của Người chơi 1 (X); false: Lượt của Người chơi 2 (O)
-int _command;       // Lưu mã phím điều khiển cuối cùng nhận được từ bàn phím
-int _X, _Y;         // Tọa độ con trỏ hiện tại trên màn hình console (tương ứng vị trí ô cờ)
-int _botlevel = 0;  // [MỚI] 0 = chơi 2 người; 1, 2, 3 = chơi với Bot Dễ, Thường, Khó
-_point _a[boardsize][boardsize]; // Mảng 2 chiều 12x12 lưu trạng thái từng ô trên bàn cờ
+bool _turn = true;
+int _winner = 2;
+int _X = 6, _Y = 6;
+_point _a[MAX_BOARD][MAX_BOARD];
+vector<CellPos> winCells;
 
-bool _sound = true;       // Hiệu ứng âm thanh (mặc định bật)
-bool _music = true;       // [MỚI] Nhạc nền (mặc định bật)
-int _volume = 50;         // Âm lượng nhạc nền (mặc định 50%)
-bool _neon = true;        // [MỚI] Hiệu ứng neon chớp (mặc định bật)
-bool _block2ends = true;  // Luật chặn 2 đầu (mặc định bật: 5 con bị chặn 2 đầu thì chưa thắng)
-int _keyup = 'W', _keydown = 'S', _keyleft = 'A', _keyright = 'D', _keyenter = 13; // Phím điều hướng và chọn
+int _lastRow = -1, _lastCol = -1;
+double _lastPlaceTime = 0.0;
+int _turnTimeLimit = 15; // Mặc định 15 giây mỗi lượt
 
-vector<CellPos> winCells; // Danh sách lưu 5 ô cờ tạo nên hàng thắng để thực hiện hiệu ứng nhấp nháy
+int _player1Char = 0;
+int _player2Char = 1;
+vector<CellPos> _moveHistory;
+vector<CellPos> _redoStack;
 
-// [MỚI] Các biến cho tính năng mới
-int _timelimit = 0;        // Giới hạn giây mỗi lượt (0 = tắt). Chỉnh trong Setting
-vector<CellPos> _history;  // Lịch sử nước đi: phần tử cuối là nước vừa đánh
-int _stats[4][3] = {};     // Thống kê cho 4 chế độ (0 = 2 người, 1..3 = Bot), mỗi chế độ 3 số: X thắng, O thắng, hòa
+const char* CHAR_NAMES[TOTAL_CHARS] = {
+    "KAITO", "LI MEI", "RYUHEI", "LYSANDRA", "RYUSEN", "KAGE"
+};
 
-/**
- * @brief Khởi tạo hoặc đặt lại toàn bộ dữ liệu bàn cờ về trạng thái ban đầu.
- * - Tính tọa độ hiển thị x, y trên console cho từng ô cờ dựa theo BOARD_LEFT, BOARD_TOP.
- * - Đặt c = 0 (ô trống) cho tất cả các ô, lượt đầu thuộc Người chơi 1.
- * - Đặt con trỏ ở ô giữa bàn cờ và xóa danh sách ô thắng.
- */
+const char* CHAR_TITLES[TOTAL_CHARS] = {
+    "Kiem Khach", "Nu Hiep", "Thu Sinh", "Tieu Thu", "Ky Thu", "Thich Khach"
+};
+
+bool _sound = true;
+bool _block2ends = true;
+int _botDiff = -1; // -1: Chế độ PvP, 0: Easy, 1: Medium, 2: Hard
+
 void resetdata() {
-    for (int i = 0; i < boardsize; i++)
-        for (int j = 0; j < boardsize; j++) {
-            _a[i][j].x = 4 * j + BOARD_LEFT + 2;
-            _a[i][j].y = 2 * i + BOARD_TOP + 1;
+    for (int i = 0; i < MAX_BOARD; i++) {
+        for (int j = 0; j < MAX_BOARD; j++) {
+            _a[i][j].x = j;
+            _a[i][j].y = i;
             _a[i][j].c = 0;
         }
-    _turn = 1;
-    _command = -1;
-    // [SỬA] Dùng boardsize / 2 thay vì số 5 cố định -> đổi kích thước bàn cờ vẫn đúng
-    _X = _a[boardsize / 2][boardsize / 2].x;
-    _Y = _a[boardsize / 2][boardsize / 2].y;
+    }
+    _turn = true;
+    _winner = 2;
+    _X = boardsize / 2;
+    _Y = boardsize / 2;
+    _lastRow = -1;
+    _lastCol = -1;
+    _moveHistory.clear();
+    _redoStack.clear();
     winCells.clear();
-    _history.clear();      // [MỚI] Ván mới thì xóa lịch sử nước đi
 }
 
-/**
- * @brief Kiểm tra trạng thái ván cờ (thắng, thua, hòa, hoặc đang tiếp tục).
- * - Duyệt từng ô có quân, từ ô đó đếm thêm 4 ô theo 4 hướng:
- *   ngang (0,1), dọc (1,0), chéo chính (1,1), chéo phụ (1,-1).
- * - Đủ 5 ô cùng màu -> thắng (nếu bật luật chặn 2 đầu thì 2 đầu không được cùng là quân địch).
- *
- * @return int: 1 = X thắng, -1 = O thắng, 0 = hòa (đầy bàn), 2 = chưa kết thúc
- */
 int testboard() {
     winCells.clear();
     int d_c[4] = { 1, 0, 1, -1 };
     int d_r[4] = { 0, 1, 1, 1 };
     int checkedcell = 0;
+
     for (int i = 0; i < boardsize; i++) {
         for (int j = 0; j < boardsize; j++) {
             int player = _a[i][j].c;
-            if (player == 0)
-                continue;
+            if (player == 0) continue;
             checkedcell++;
+
             for (int k = 0; k < 4; k++) {
                 int wincondition = 1;
                 for (int h = 1; h <= 4; h++) {
@@ -71,8 +66,10 @@ int testboard() {
                     int c = j + h * d_c[k];
                     if (r >= 0 && r < boardsize && c >= 0 && c < boardsize && _a[r][c].c == player)
                         wincondition++;
-                    else break;
+                    else
+                        break;
                 }
+
                 if (wincondition == 5) {
                     if (_block2ends) {
                         int head_r = i - d_r[k];
@@ -82,8 +79,9 @@ int testboard() {
                         bool headBlocked = (head_r >= 0 && head_r < boardsize && head_c >= 0 && head_c < boardsize && _a[head_r][head_c].c == -player);
                         bool tailBlocked = (tail_r >= 0 && tail_r < boardsize && tail_c >= 0 && tail_c < boardsize && _a[tail_r][tail_c].c == -player);
                         if (headBlocked && tailBlocked)
-                            continue; // Bị chặn cả 2 đầu -> không tính thắng theo luật
+                            continue;
                     }
+
                     for (int h = 0; h < 5; h++) {
                         winCells.push_back({ i + h * d_r[k], j + h * d_c[k] });
                     }
@@ -92,291 +90,192 @@ int testboard() {
             }
         }
     }
-    // [SỬA] boardsize * boardsize thay cho số 144 viết cứng
-    if (checkedcell == boardsize * boardsize)
-        return 0; // Đã đánh hết bàn cờ -> Hòa
-    return 2;     // Trận đấu vẫn đang diễn ra bình thường
+
+    if (checkedcell == boardsize * boardsize) return 0;
+    return 2;
 }
 
-/**
- * @brief Ghi nhận nước đánh tại tọa độ console (pX, pY).
- * @return int: 1 nếu đánh X, -1 nếu đánh O, 0 nếu ô đã có quân
- */
-int checkboard(int pX, int pY) {
-    for (int i = 0; i < boardsize; i++)
-        for (int j = 0; j < boardsize; j++) {
-            if (_a[i][j].x == pX && _a[i][j].y == pY && _a[i][j].c == 0) {
-                if (_turn)
-                    _a[i][j].c = 1;
-                else
-                    _a[i][j].c = -1;
-                _history.push_back({ i, j });   // [MỚI] Ghi vào lịch sử để Undo được
-                return _a[i][j].c;
-            }
+// Đặt quân không đụng tới ngăn Redo (dùng cho Redo và khi tải ván)
+static void placeRaw(int row, int col, int who) {
+    _a[row][col].c = who;
+    _lastRow = row;
+    _lastCol = col;
+    _lastPlaceTime = GetTime();
+    _moveHistory.push_back({ row, col });
+}
+
+int checkboard(int row, int col) {
+    if (row >= 0 && row < boardsize && col >= 0 && col < boardsize) {
+        if (_a[row][col].c == 0) {
+            placeRaw(row, col, _turn ? 1 : -1);
+            _redoStack.clear(); // Nước đi mới -> không thể "đi tới" nữa
+            return _a[row][col].c;
         }
+    }
     return 0;
 }
 
-/**
- * @brief [MỚI] Trả về tên file ứng với slot lưu game.
- * - slot bắt đầu từ 0, nhưng tên file bắt đầu từ 1 cho dễ đọc: 0 -> "save1.txt".
- */
-string slotFileName(int slot) {
-    return "save" + to_string(slot + 1) + ".txt";
+static void refreshLastMove() {
+    if (!_moveHistory.empty()) {
+        _lastRow = _moveHistory.back().r;
+        _lastCol = _moveHistory.back().c;
+    }
+    else {
+        _lastRow = -1;
+        _lastCol = -1;
+    }
 }
 
-/**
- * @brief Lưu trạng thái ván cờ hiện tại ra file văn bản.
- * - Dòng 1: lượt chơi kế tiếp (1 = X, 0 = O).
- * - 12 dòng sau: ma trận quân cờ (0, 1, -1).
- * - [MỚI] Sau ma trận: chế độ chơi (_botlevel), luật chặn 2 đầu (0/1), giới hạn giờ,
- *   số nước đã đi và danh sách từng nước (hàng, cột) để Undo được sau khi tải lại.
- * @return bool: true nếu lưu thành công
- */
-bool saveGameData(const string& filename) {
-    ofstream outFile(filename.c_str());
-    if (!outFile.is_open()) return false;
-    outFile << _turn << "\n";
-    for (int i = 0; i < boardsize; i++) {
-        for (int j = 0; j < boardsize; j++) {
-            outFile << _a[i][j].c << " ";
-        }
-        outFile << "\n";
-    }
-    outFile << _botlevel << "\n";
-    // [MỚI] Luật chơi, giới hạn giờ, lịch sử nước đi (số nước, rồi từng cặp hàng cột)
-    outFile << (_block2ends ? 1 : 0) << "\n";
-    outFile << _timelimit << "\n";
-    outFile << _history.size() << "\n";
-    for (auto& m : _history)
-        outFile << m.r << " " << m.c << "\n";
+bool undoMove(bool isBotMode) {
+    if (_moveHistory.empty() || _winner != 2) return false;
 
-    // [MỚI] Dòng cuối: ngày giờ lưu, dạng "29/11/2026 00:45" (để hiện trong danh sách slot)
-    time_t now = time(0);               // Số giây từ 1/1/1970 tới bây giờ
-    tm* t = localtime(&now);            // Đổi ra ngày, tháng, năm, giờ, phút theo giờ máy
-    char when[32];
-    strftime(when, sizeof(when), "%d/%m/%Y %H:%M", t);
-    outFile << when << "\n";
-    outFile.close();
+    int steps = 1;
+    if (isBotMode) {
+        // Chế độ PvB: Xóa 2 nước (nước Bot và nước người chơi) để người chơi đi lại
+        steps = (_moveHistory.size() >= 2) ? 2 : 1;
+    }
+    for (int s = 0; s < steps; s++) {
+        CellPos last = _moveHistory.back();
+        _moveHistory.pop_back();
+        _a[last.r][last.c].c = 0;
+        _redoStack.push_back(last);
+    }
+    // Lượt luôn suy ra từ số nước đã đi (X đi trước)
+    _turn = (_moveHistory.size() % 2 == 0);
+
+    refreshLastMove();
+    winCells.clear();
+    _winner = 2;
     return true;
 }
 
-/**
- * @brief Đọc và nạp lại ván cờ đã lưu từ file văn bản.
- * - [SỬA] Đọc vào mảng tạm trước. Chỉ khi file đọc đủ và đúng định dạng mới chép vào
- *   bàn cờ thật. Nhờ vậy file hỏng/thiếu dữ liệu sẽ không làm bàn cờ bị "nửa cũ nửa mới".
- * @return bool: true nếu đọc thành công, false nếu file không có hoặc bị hỏng
- */
-bool loadGameData(const string& filename) {
-    ifstream inFile(filename.c_str());
-    if (!inFile.is_open()) return false;
+bool redoMove(bool isBotMode) {
+    if (_redoStack.empty() || _winner != 2) return false;
 
-    int turn;
-    int temp[boardsize][boardsize];
-    if (!(inFile >> turn)) return false;          // Đọc lượt thất bại -> file hỏng
-    for (int i = 0; i < boardsize; i++) {
-        for (int j = 0; j < boardsize; j++) {
-            if (!(inFile >> temp[i][j])) return false;               // Thiếu số
-            if (temp[i][j] < -1 || temp[i][j] > 1) return false;     // Giá trị lạ
-        }
+    int steps = 1;
+    if (isBotMode) steps = (_redoStack.size() >= 2) ? 2 : 1;
+
+    for (int s = 0; s < steps; s++) {
+        CellPos m = _redoStack.back();
+        _redoStack.pop_back();
+        if (_a[m.r][m.c].c != 0) { _redoStack.clear(); break; }
+        placeRaw(m.r, m.c, (_moveHistory.size() % 2 == 0) ? 1 : -1);
     }
-    // [MỚI] Phần sau ma trận. File save kiểu cũ thiếu phần nào thì dùng giá trị mặc định phần đó
-    int level = 0, rule = _block2ends ? 1 : 0, limit = _timelimit, n = 0;
-    vector<CellPos> hist;
-    if (inFile >> level) {
-        if (inFile >> rule && inFile >> limit && inFile >> n) {
-            for (int k = 0; k < n; k++) {
-                CellPos m;
-                if (!(inFile >> m.r >> m.c)) { hist.clear(); break; }
-                hist.push_back(m);
-            }
-        }
-    }
-    inFile.close();
-    if (level < 0 || level > 3) level = 0;
-    if (rule != 0 && rule != 1) rule = 1;
-    if (limit < 0 || limit > 600) limit = 0;
-
-    // [MỚI] Luật "X đánh trước, O đánh sau, thay phiên nhau" nghĩa là trên bàn luôn có:
-    //   số quân X == số quân O      -> tới lượt X
-    //   số quân X == số quân O + 1  -> tới lượt O
-    // Trường hợp khác (vd O nhiều hơn X) là file bị sửa sai -> không cho tải.
-    // Lượt đi được TÍNH từ số quân, không tin dòng "lượt" ghi trong file.
-    int xs = 0, os = 0;
-    for (int i = 0; i < boardsize; i++)
-        for (int j = 0; j < boardsize; j++) {
-            if (temp[i][j] == 1) xs++;
-            if (temp[i][j] == -1) os++;
-        }
-    if (xs != os && xs != os + 1) return false;
-    turn = (xs == os) ? 1 : 0;
-
-    // Kiểm tra lịch sử có khớp với bàn cờ không: đủ số quân, không trùng ô,
-    // X đi các nước lẻ (thứ 1, 3, ...) còn O đi các nước chẵn. Không khớp -> bỏ lịch sử (không Undo được)
-    int stones = 0;
-    for (int i = 0; i < boardsize; i++)
-        for (int j = 0; j < boardsize; j++)
-            if (temp[i][j] != 0) stones++;
-    bool ok = ((int)hist.size() == stones);
-    bool used[boardsize][boardsize] = {};
-    for (int k = 0; ok && k < (int)hist.size(); k++) {
-        int r = hist[k].r, c = hist[k].c;
-        int expected = (k % 2 == 0) ? 1 : -1;
-        if (r < 0 || r >= boardsize || c < 0 || c >= boardsize || used[r][c] || temp[r][c] != expected)
-            ok = false;
-        else
-            used[r][c] = true;
-    }
-    if (!ok) hist.clear();
-
-    // File hợp lệ -> nạp vào bàn cờ thật
-    resetdata();                // Tính lại tọa độ x, y, đặt con trỏ ở giữa, xóa winCells
-    for (int i = 0; i < boardsize; i++)
-        for (int j = 0; j < boardsize; j++)
-            _a[i][j].c = temp[i][j];
-    _turn = (turn != 0);
-    _botlevel = level;
-    _block2ends = (rule == 1);
-    _timelimit = limit;
-    _history = hist;
-    return true;
-}
-
-/**
- * @brief Xem trước thông tin 1 slot mà không đụng đến bàn cờ đang chơi.
- * - Dùng để hiện thông tin từng slot trong danh sách Lưu / Tải game.
- * @param slot  Chỉ số slot (0 .. SAVE_SLOTS - 1)
- * @param turn  [ra] Lượt kế tiếp (suy ra từ số quân)
- * @param moves [ra] Số quân đã đánh trên bàn
- * @param level [ra] Chế độ chơi đã lưu (0 = 2 người, 1..3 = mức Bot)
- * @param when  [ra] [MỚI] Ngày giờ lưu (rỗng nếu file kiểu cũ không có)
- * @return bool: true nếu slot có dữ liệu hợp lệ
- */
-bool peekSlot(int slot, bool& turn, int& moves, int& level, string& when) {
-    ifstream inFile(slotFileName(slot).c_str());
-    if (!inFile.is_open()) return false;
-    int t;
-    if (!(inFile >> t)) return false;
-    int xs = 0, os = 0;
-    for (int i = 0; i < boardsize * boardsize; i++) {
-        int v;
-        if (!(inFile >> v) || v < -1 || v > 1) return false;
-        if (v == 1) xs++;
-        if (v == -1) os++;
-    }
-    if (xs != os && xs != os + 1) return false;   // Sai thứ tự X-O -> coi như slot hỏng
-    if (!(inFile >> level) || level < 0 || level > 3) level = 0;
-    moves = xs + os;
-    turn = (xs == os);
-
-    // Bỏ qua luật, giới hạn giờ, lịch sử nước đi để tới dòng ngày giờ lưu
-    when = "";
-    int rule, limit, n;
-    if (inFile >> rule >> limit >> n) {
-        for (int k = 0; k < n; k++) {
-            int r, c;
-            if (!(inFile >> r >> c)) return true;
-        }
-        inFile >> ws;           // Bỏ qua dấu xuống dòng còn sót
-        getline(inFile, when);  // Đọc nguyên dòng (có khoảng trắng giữa ngày và giờ)
-    }
-    return true;
-}
-
-/**
- * @brief [MỚI] Xóa slot: xóa file saveN.txt. remove() là hàm xóa file của C (thư viện <cstdio>).
- * @return bool: true nếu xóa được
- */
-bool deleteSlot(int slot) {
-    return remove(slotFileName(slot).c_str()) == 0;
-}
-
-/**
- * @brief [MỚI] Gỡ nước đi cuối cùng (Undo).
- * - Lấy nước cuối trong _history, xóa quân ở ô đó, trả lượt về cho người đã đánh nước đó.
- * @return bool: false nếu không còn nước nào để gỡ
- */
-bool undomove() {
-    if (_history.empty()) return false;
-    CellPos m = _history.back();
-    _history.pop_back();
-    int player = _a[m.r][m.c].c;   // Quân của nước bị gỡ: 1 (X) hoặc -1 (O)
-    _a[m.r][m.c].c = 0;
-    _turn = (player == 1);         // Trả lượt lại cho người đã đánh nước này
+    _turn = (_moveHistory.size() % 2 == 0);
     winCells.clear();
     return true;
 }
 
-/**
- * @brief [MỚI] Cộng kết quả một ván vào thống kê của chế độ đang chơi (_botlevel).
- * @param result 1 = X thắng (bạn thắng khi chơi với máy), -1 = O thắng (máy thắng), 0 = hòa
- */
-void recordstat(int result) {
-    int column = (result == 1) ? 0 : (result == -1 ? 1 : 2);
-    _stats[_botlevel][column]++;
-}
-
-/**
- * @brief [MỚI] Đọc thống kê từ file "stats.txt" (4 dòng, mỗi dòng 3 số).
- * - Chưa có file hoặc file hỏng -> mọi số bằng 0.
- */
-void loadstats() {
-    int temp[4][3] = {};
-    ifstream inFile("stats.txt");
-    bool ok = inFile.is_open();
-    for (int i = 0; ok && i < 4; i++)
-        for (int j = 0; ok && j < 3; j++)
-            if (!(inFile >> temp[i][j]) || temp[i][j] < 0) ok = false;
-    for (int i = 0; i < 4; i++)
-        for (int j = 0; j < 3; j++)
-            _stats[i][j] = ok ? temp[i][j] : 0;
-}
-
-/**
- * @brief [MỚI] Ghi thống kê ra file "stats.txt".
- */
-void savestats() {
-    ofstream outFile("stats.txt");
-    if (!outFile.is_open()) return;
-    for (int i = 0; i < 4; i++)
-        outFile << _stats[i][0] << " " << _stats[i][1] << " " << _stats[i][2] << "\n";
-}
-
-/**
- * @brief [MỚI] Ghi cài đặt ra "settings.txt" để lần sau mở game vẫn giữ nguyên.
- * - Thứ tự: music volume sound block2ends timelimit neon up down left right
- */
-void savesettings() {
-    ofstream f("settings.txt");
-    if (!f.is_open()) return;
-    f << _music << " " << _volume << " " << _sound << " " << _block2ends << " " << _timelimit << " "
-      << _neon << " " << _keyup << " " << _keydown << " " << _keyleft << " " << _keyright << "\n";
-}
-
-/**
- * @brief [MỚI] Đọc cài đặt từ "settings.txt". File thiếu hoặc hỏng thì giữ giá trị mặc định.
- */
-void loadsettings() {
-    ifstream f("settings.txt");
-    if (!f.is_open()) return;
-    int music, volume, sound, block, limit, neon, up, down, left_, right_;
-    if (!(f >> music >> volume >> sound >> block >> limit >> neon >> up >> down >> left_ >> right_)) return;
-    if (volume < 0 || volume > 100 || volume % 10 != 0) return;
-    if (limit != 0 && limit != 15 && limit != 30 && limit != 60 && limit != 120) return;
-    int keys[4] = { up, down, left_, right_ };
-    for (int i = 0; i < 4; i++) {
-        if (keys[i] < 33 || keys[i] > 126 || keys[i] == KEY_UNDO || keys[i] == KEY_HINT) return;
-        for (int j = 0; j < i; j++)
-            if (keys[i] == keys[j]) return;   // 2 hướng trùng phím -> file hỏng
+// ---------------------------------------------------------------------------
+// LƯU / TẢI VÁN ĐẤU
+// Định dạng mới (CARO2) lưu đủ: kích thước bàn, chế độ, độ khó, nhân vật,
+// thời gian lượt, luật chặn 2 đầu, chuỗi trận và toàn bộ lịch sử nước đi.
+// Vẫn đọc được file kiểu cũ (chỉ có lượt + ma trận 12x12).
+// ---------------------------------------------------------------------------
+bool saveGameData(const string& filename) {
+    if (!DirectoryExists(SAVE_DIR)) {
+        MakeDirectory(SAVE_DIR);
     }
-    _music = (music != 0);
-    _volume = volume;
-    _sound = (sound != 0);
-    _block2ends = (block != 0);
-    _timelimit = limit;
-    _neon = (neon != 0);
-    _keyup = up;
-    _keydown = down;
-    _keyleft = left_;
-    _keyright = right_;
+    string fullPath = filename;
+    if (fullPath.find(SAVE_DIR) == string::npos) {
+        fullPath = string(SAVE_DIR) + "/" + filename;
+    }
+
+    ofstream outFile(fullPath.c_str());
+    if (!outFile.is_open()) return false;
+    outFile << "CARO2\n";
+    outFile << "size " << boardsize << "\n";
+    outFile << "mode " << _botDiff << "\n";
+    outFile << "chars " << _player1Char << " " << _player2Char << "\n";
+    outFile << "time " << _turnTimeLimit << "\n";
+    outFile << "block2 " << (_block2ends ? 1 : 0) << "\n";
+    outFile << "moves " << _moveHistory.size();
+    for (const CellPos& m : _moveHistory) outFile << " " << m.r << " " << m.c;
+    outFile << "\n";
+    outFile.close();
+    return true;
+}
+
+static bool loadLegacy(ifstream& inFile) {
+    // Định dạng cũ: lượt, (tùy chọn) nước cuối, rồi ma trận 12x12
+    resetdata();
+    inFile >> _turn;
+    int r = -1, c = -1;
+    streampos curPos = inFile.tellg();
+    inFile >> r >> c;
+    if (r >= -1 && r < boardsize && c >= -1 && c < boardsize) {
+        _lastRow = r;
+        _lastCol = c;
+    }
+    else {
+        inFile.clear();
+        inFile.seekg(curPos);
+        _lastRow = -1;
+        _lastCol = -1;
+    }
+    for (int i = 0; i < boardsize; i++)
+        for (int j = 0; j < boardsize; j++)
+            inFile >> _a[i][j].c;
+    _botDiff = -1;
+    return true;
+}
+
+bool loadGameData(const string& filename) {
+    string fullPath = filename;
+    if (fullPath.find(SAVE_DIR) == string::npos && !FileExists(fullPath.c_str())) {
+        fullPath = string(SAVE_DIR) + "/" + filename;
+    }
+
+    ifstream inFile(fullPath.c_str());
+    if (!inFile.is_open()) return false;
+
+    string header;
+    streampos start = inFile.tellg();
+    inFile >> header;
+    if (header != "CARO2") {
+        inFile.clear();
+        inFile.seekg(start);
+        loadLegacy(inFile);
+    }
+    else {
+        int size = 12, mode = -1, c1 = 0, c2 = 1, timeLimit = 15, block2 = 1;
+        int skip = 0;
+        vector<CellPos> moves;
+        string key;
+        while (inFile >> key) {
+            if (key == "size") inFile >> size;
+            else if (key == "mode") inFile >> mode;
+            else if (key == "chars") inFile >> c1 >> c2;
+            else if (key == "time") inFile >> timeLimit;
+            else if (key == "block2") inFile >> block2;
+            else if (key == "series") inFile >> skip >> skip >> skip; // file lưu bản trước, bỏ qua
+            else if (key == "moves") {
+                int n = 0;
+                inFile >> n;
+                for (int k = 0; k < n && inFile; k++) {
+                    CellPos m;
+                    inFile >> m.r >> m.c;
+                    moves.push_back(m);
+                }
+            }
+        }
+        if (size != boardsize) return false; // Chỉ hỗ trợ bàn 12x12
+        resetdata();
+        _botDiff = (mode >= -1 && mode <= 2) ? mode : -1;
+        _player1Char = (c1 >= 0 && c1 < TOTAL_CHARS) ? c1 : 0;
+        _player2Char = (c2 >= 0 && c2 < TOTAL_CHARS) ? c2 : 1;
+        _turnTimeLimit = timeLimit;
+        _block2ends = (block2 != 0);
+        for (const CellPos& m : moves) {
+            if (m.r < 0 || m.r >= boardsize || m.c < 0 || m.c >= boardsize || _a[m.r][m.c].c != 0) break;
+            placeRaw(m.r, m.c, (_moveHistory.size() % 2 == 0) ? 1 : -1);
+        }
+        _turn = (_moveHistory.size() % 2 == 0);
+        _lastPlaceTime = 0.0;
+    }
+    inFile.close();
+    _redoStack.clear();
+    winCells.clear();
+    _winner = testboard();
+    return true;
 }

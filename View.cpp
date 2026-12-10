@@ -1,1878 +1,1216 @@
-#include "config.h"
-#include <cmath>   // cos, sin cho hiệu ứng pháo hoa
+﻿#include "View.h"
+#include "Model.h"
+#include "Control.h"
+#include "Timer.h"
+#include "MusicPlayer.h"
+#include "SoundEffect.h"
+#include "Settings.h"
+#include <cmath>
 
-/**
- * @brief Cố định kích thước cửa sổ Console (tắt nút phóng to và viền kéo giãn).
- */
-void fix_window() {
-	HWND consolewindow = GetConsoleWindow();
-	LONG_PTR style = GetWindowLongPtr(consolewindow, GWL_STYLE);
-	style = style & ~WS_MAXIMIZEBOX & ~WS_THICKFRAME;
-	SetWindowLongPtr(consolewindow, GWL_STYLE, style);
+bool gBotThinking = false;
+
+static string gToastText;
+static double gToastUntil = 0.0;
+static double gFadeStart = -10.0;
+
+void ShowToast(const char* text) {
+    gToastText = text;
+    gToastUntil = GetTime() + 2.2;
 }
 
-/**
- * @brief Cố định buffer và cửa sổ Console ở 120 cột x 30 dòng.
- */
-void fix_screen() {
-	HANDLE fixcreen = GetStdHandle(STD_OUTPUT_HANDLE);
-	COORD size = { (SHORT)120, (SHORT)30 };
-	SetConsoleScreenBufferSize(fixcreen, size);
-	SMALL_RECT windowsize = { 0, 0, (SHORT)(size.X - 1), (SHORT)(size.Y - 1) };
-	SetConsoleWindowInfo(fixcreen, TRUE, &windowsize);
+void StartScreenFade() {
+    gFadeStart = GetTime();
 }
 
-/**
- * @brief Di chuyển con trỏ Console đến tọa độ (x, y).
- */
-void gotoXY(int x, int y) {
-	COORD pos = { (SHORT)x,(SHORT)y };
-	HANDLE currentscreen = GetStdHandle(STD_OUTPUT_HANDLE);
-	SetConsoleCursorPosition(currentscreen, pos);
+static void DrawOverlays() {
+    // Thông báo nhỏ (toast): viên kính trượt xuống, nảy nhẹ
+    double now = GetTime();
+    if (now < gToastUntil && !gToastText.empty()) {
+        float left = (float)(gToastUntil - now);
+        float age = 2.2f - left;
+        float alpha = (left < 0.35f) ? left / 0.35f : 1.0f;
+        float t = fminf(age / 0.4f, 1.0f);
+        const float c1 = 1.70158f, c3 = c1 + 1.0f;
+        float drop = 1.0f + c3 * powf(t - 1.0f, 3.0f) + c1 * powf(t - 1.0f, 2.0f); // easeOutBack
+        int fs = 13;
+        int tw = MeasureText(gToastText.c_str(), fs);
+        Rectangle box = { (SCREEN_WIDTH - tw) / 2.0f - 22.0f, 14.0f + 30.0f * drop, (float)tw + 44.0f, 38.0f };
+        GlassPanel(box, 19.0f, GLASS_DARK, alpha);
+        DrawText(gToastText.c_str(), (int)box.x + 22, (int)box.y + 12, fs, Fade(RAYWHITE, alpha));
+    }
+    // Chuyển màn hình: mờ dần từ tối
+    float ft = (float)(now - gFadeStart);
+    if (ft >= 0.0f && ft < 0.3f) {
+        float k = 1.0f - ft / 0.3f;
+        DrawRectangle(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, Fade(Color{ 5, 6, 20, 255 }, k * k));
+    }
 }
 
-// [MỚI] Màu RGB thật của 16 ô màu (bảng màu neon). Dùng chung cho applytheme() và mã ANSI.
-static const unsigned char NEON_RGB[16][3] = {
-	{ 16, 6, 34 },    {  40, 12, 72 },  {  57, 255, 150 }, { 170, 70, 255 },
-	{ 6, 2, 14 },     {  88, 28, 135 }, { 255, 150, 40 },  { 232, 222, 248 },
-	{ 120, 100, 170 },{ 255, 110, 60 }, {   0, 235, 255 }, { 110, 225, 255 },
-	{ 255, 40, 150 }, { 225, 70, 255 }, { 255, 205, 80 },  { 255, 255, 255 }
-};
-static bool _vt = false;                  // Đã bật được mã ANSI chưa
-static int _curText = 7, _curBg = 0;      // Màu đang dùng (để vẽ hiệu ứng xong thì trả lại)
-
-/**
- * @brief [MỚI] Bật chế độ "Virtual Terminal": console hiểu các mã ANSI bắt đầu bằng ký tự ESC (\x1b).
- * - Windows Terminal KHÔNG cho đổi bảng 16 màu (applytheme vô tác dụng ở đó), nhưng hiểu mã
- *   "\x1b[38;2;R;G;Bm" (màu chữ RGB) và "\x1b[48;2;R;G;Bm" (màu nền RGB). Nhờ vậy vẫn ra màu neon.
- */
-void enablevt() {
-	HANDLE hout = GetStdHandle(STD_OUTPUT_HANDLE);
-	DWORD mode = 0;
-	if (!GetConsoleMode(hout, &mode)) return;
-	if (SetConsoleMode(hout, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
-		_vt = true;
+// Nút trong trận: Đi lại / Đi tới dưới thẻ trái, Đầu hàng dưới thẻ phải
+Rectangle GetGameButtonRect(int index) {
+    if (index == 0) return { 14.0f, 378.0f, 208.0f, 52.0f };
+    if (index == 1) return { 14.0f, 442.0f, 208.0f, 52.0f };
+    return { 738.0f, 378.0f, 208.0f, 52.0f };
 }
 
-/**
- * @brief Đặt màu chữ (text) và màu nền (bg), mỗi màu là 1 số 0..15.
- * - Cách cũ: SetConsoleTextAttribute (chỉ đúng màu neon trong Console Host, nhờ applytheme).
- * - [MỚI] Nếu đã bật mã ANSI: in thêm mã màu RGB thật -> Windows Terminal cũng đúng màu neon.
- */
-void setcolor(int text, int bg) {
-	HANDLE hStdOut = GetStdHandle(STD_OUTPUT_HANDLE);
-	SetConsoleTextAttribute(hStdOut, (WORD)((bg << 4) | text));
-	_curText = text;
-	_curBg = bg;
-	if (_vt) {
-		const unsigned char* f = NEON_RGB[text & 15];
-		const unsigned char* b = NEON_RGB[bg & 15];
-		cout << "\x1b[38;2;" << (int)f[0] << ";" << (int)f[1] << ";" << (int)f[2] << "m"
-			<< "\x1b[48;2;" << (int)b[0] << ";" << (int)b[1] << ";" << (int)b[2] << "m";
-	}
+Texture2D texBackground;
+Texture2D texX;
+Texture2D texO;
+Texture2D texMainBackground;
+Texture2D texLogo;
+Texture2D texBar;
+Texture2D texBarHover;
+Texture2D texChars[TOTAL_CHARS];
+Texture2D texCharAvas[TOTAL_CHARS];
+Font fontPixel;
+float gFontScale = 1.95f;   // cỡ chữ lớn hơn
+float gFontYOff = 0.68f;    // bù vị trí dọc theo cỡ chữ mới
+
+bool _fullscreen = false;
+
+static int FitTextFontSize(const char* text, int maxSize, int minSize, int maxWidth) {
+    int fontSize = maxSize;
+    while (fontSize > minSize && MeasureText(text, fontSize) > maxWidth) {
+        --fontSize;
+    }
+    return fontSize;
 }
 
-/**
- * @brief Ẩn (false) hoặc hiện (true) con trỏ nhấp nháy của Console.
- */
-void showcursor(bool visible) {
-	HANDLE handle = GetStdHandle(STD_OUTPUT_HANDLE);
-	CONSOLE_CURSOR_INFO cursorInfo;
-	cursorInfo.dwSize = 10;
-	cursorInfo.bVisible = visible;
-	SetConsoleCursorInfo(handle, &cursorInfo);
+void ToggleGameFullscreen() {
+    ToggleBorderlessWindowed();
+    _fullscreen = IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE);
 }
 
-/**
- * @brief [MỚI] Thêm khoảng trắng vào bên phải chuỗi cho đủ độ dài width.
- * - Dùng để vẽ khung có độ rộng cố định mà không phải đếm khoảng trắng bằng tay.
- * - Chuỗi dài hơn width thì bị cắt bớt.
- */
-string padright(const string& s, int width) {
-	if ((int)s.size() >= width) return s.substr(0, width);
-	return s + string(width - s.size(), ' ');
+static Camera2D gameCam = { 0 };
+
+static void UpdateGameCamera() {
+    float sw = (float)GetScreenWidth();
+    float sh = (float)GetScreenHeight();
+    float scale = (sw / (float)SCREEN_WIDTH < sh / (float)SCREEN_HEIGHT) ? (sw / (float)SCREEN_WIDTH) : (sh / (float)SCREEN_HEIGHT);
+    float offX = (sw - (float)SCREEN_WIDTH * scale) * 0.5f;
+    float offY = (sh - (float)SCREEN_HEIGHT * scale) * 0.5f;
+
+    gameCam.offset = { offX, offY };
+    gameCam.target = { 0.0f, 0.0f };
+    gameCam.rotation = 0.0f;
+    gameCam.zoom = scale;
 }
 
-/**
- * @brief [MỚI] Đổi mức Bot thành tên để hiển thị.
- */
-string botlevelname(int level) {
-	if (level == 1) return "De";
-	if (level == 2) return "Thuong";
-	if (level == 3) return "Kho";
-	return "";
+Vector2 GetGameMousePosition() {
+    UpdateGameCamera();
+    return GetScreenToWorld2D(GetMousePosition(), gameCam);
 }
 
-/**
- * @brief Vẽ bảng thông tin bên phải bàn cờ (từ cột 88 đến 119).
- * - [MỚI] Thêm: luật đang chơi, đồng hồ, tỉ số của chế độ này, phím Undo / Gợi ý.
- * - Vẽ xong thì đưa con trỏ về lại ô đang đứng (_X, _Y).
- */
-void drawgameinfo() {
-	const int x = 88;
-	const int w = 31;
-	bool bot = (_botlevel > 0);
-
-	// [MỚI] Đường kẻ dọc ngăn bàn cờ và bảng thông tin
-	setcolor(COLOR_DIM);
-	for (int y = 2; y <= 27; y++) {
-		gotoXY(86, y);
-		cout << "│";
-	}
-
-	setcolor(11);
-	gotoXY(x, 4);  cout << padright(bot ? "CHE DO: Choi voi may" : "CHE DO: 2 nguoi choi", w);
-	gotoXY(x, 5);  cout << padright(bot ? "Do kho: " + botlevelname(_botlevel) : "", w);
-	gotoXY(x, 6);  cout << padright(_block2ends ? "Luat: Chan 2 dau" : "Luat: Tu do", w);
-	setcolor(7);
-	gotoXY(x, 8);  cout << padright(bot ? "Ban: X  |  May: O" : "Nguoi 1: X  |  Nguoi 2: O", w);
-
-	gotoXY(x, 9);  cout << "Luot: ";
-	if (_turn) {
-		setcolor(12);
-		cout << padright(bot ? "X (Ban)" : "X (Nguoi choi 1)", w - 6);
-	}
-	else {
-		setcolor(10);
-		cout << padright(bot ? "O (May)" : "O (Nguoi choi 2)", w - 6);
-	}
-	setcolor(7);
-	drawclock(0);   // Dòng 10: đồng hồ (waitkey() sẽ cập nhật mỗi giây)
-
-	// Tỉ số của chế độ đang chơi (lấy từ thống kê, lưu qua các lần mở game)
-	int* st = _stats[_botlevel];
-	setcolor(14);
-	gotoXY(x, 12); cout << padright("TI SO:", w);
-	gotoXY(x, 13);
-	if (bot)
-		cout << padright("Ban " + to_string(st[0]) + " - May " + to_string(st[1]) + " - Hoa " + to_string(st[2]), w);
-	else
-		cout << padright("X " + to_string(st[0]) + " - O " + to_string(st[1]) + " - Hoa " + to_string(st[2]), w);
-
-	setcolor(8);
-	gotoXY(x, 15); cout << padright("Enter / Click trai: danh", w);
-	gotoXY(x, 16); cout << padright("", w);
-	gotoXY(x, 17); cout << padright("", w);
-	drawgamebuttons(-1);   // [MỚI] Các nút bấm được bằng chuột ở dòng 16, 17
-	setcolor(COLOR_DIM);
-	gotoXY(x, 18); cout << padright(bot ? "O nen xam: nuoc may vua di" : "", w);
-	gotoXY(x, 19); cout << padright("", w);   // Xóa dòng thông báo cũ
-	setcolor(7);
-	gotoXY(_X, _Y);
+void GameBeginDrawing() {
+    UpdateMusicPlayer();
+    UpdateGameCamera();
+    GlassBeginFrame(gameCam.zoom);
 }
 
-// [MỚI] 3 nút bấm trong bảng thông tin: chữ, cột, dòng
-static const char* BUTTON_TEXT[3] = { " Di lai (U) ", " Goi y (H) ", " Tam dung (ESC) " };
-static const int BUTTON_X[3] = { 88, 101, 88 };
-static const int BUTTON_Y[3] = { 16, 16, 17 };
-
-/**
- * @brief [MỚI] Vẽ 3 nút: Đi lại, Gợi ý, Tạm dừng. Nút đang được rê chuột (hovered) sáng màu hồng neon.
- */
-void drawgamebuttons(int hovered) {
-	for (int i = 0; i < 3; i++) {
-		setcolor(15, i == hovered ? 12 : 5);
-		gotoXY(BUTTON_X[i], BUTTON_Y[i]);
-		cout << BUTTON_TEXT[i];
-	}
-	setcolor(COLOR_TEXT);
-	gotoXY(_X, _Y);
+void GameEndDrawing() {
+    DrawOverlays();
+    Rectangle dest = { gameCam.offset.x, gameCam.offset.y, SCREEN_WIDTH * gameCam.zoom, SCREEN_HEIGHT * gameCam.zoom };
+    GlassEndFrame(dest);
 }
 
-/**
- * @brief [MỚI] Điểm (x, y) trên màn hình nằm trên nút nào.
- * @return int: 0 = Đi lại, 1 = Gợi ý, 2 = Tạm dừng, -1 = không trúng nút nào
- */
-int gamebuttonat(int x, int y) {
-	for (int i = 0; i < 3; i++) {
-		int len = (int)string(BUTTON_TEXT[i]).size();
-		if (y == BUTTON_Y[i] && x >= BUTTON_X[i] && x < BUTTON_X[i] + len) return i;
-	}
-	return -1;
+void LoadGameAssets() {
+    texBackground = LoadTexture("assets/background.png");
+    if (texBackground.id > 0) {
+        GenTextureMipmaps(&texBackground);
+        SetTextureFilter(texBackground, TEXTURE_FILTER_TRILINEAR);
+    }
+
+    texX = LoadTexture("assets/X.png");
+    if (texX.id > 0) {
+        GenTextureMipmaps(&texX);
+        SetTextureFilter(texX, TEXTURE_FILTER_TRILINEAR);
+    }
+
+    texO = LoadTexture("assets/O.png");
+    if (texO.id > 0) {
+        GenTextureMipmaps(&texO);
+        SetTextureFilter(texO, TEXTURE_FILTER_TRILINEAR);
+    }
+
+    texMainBackground = LoadTexture("assets/menu_background.png");
+    if (texMainBackground.id > 0) {
+        GenTextureMipmaps(&texMainBackground);
+        SetTextureFilter(texMainBackground, TEXTURE_FILTER_TRILINEAR);
+    }
+
+    texLogo = LoadTexture("assets/menu_logo.png");
+    texBar = LoadTexture("assets/menu_bar.png");
+    texBarHover = LoadTexture("assets/menu_bar_hover.png");
+
+    for (int i = 0; i < TOTAL_CHARS; i++) {
+        string pChar = TextFormat("assets/char%d.png", i + 1);
+        texChars[i] = LoadTexture(pChar.c_str());
+        if (texChars[i].id > 0) {
+            GenTextureMipmaps(&texChars[i]);
+            SetTextureFilter(texChars[i], TEXTURE_FILTER_TRILINEAR);
+        }
+
+        string pAva = TextFormat("assets/char%dava.png", i + 1);
+        if (FileExists(pAva.c_str())) {
+            texCharAvas[i] = LoadTexture(pAva.c_str());
+            if (texCharAvas[i].id > 0) {
+                GenTextureMipmaps(&texCharAvas[i]);
+                SetTextureFilter(texCharAvas[i], TEXTURE_FILTER_TRILINEAR);
+            }
+            else {
+                texCharAvas[i] = texChars[i];
+            }
+        }
+        else {
+            texCharAvas[i] = texChars[i];
+        }
+    }
+
+    SetTextureFilter(texLogo, TEXTURE_FILTER_POINT);
+    SetTextureFilter(texBar, TEXTURE_FILTER_POINT);
+    SetTextureFilter(texBarHover, TEXTURE_FILTER_POINT);
+
+    // Font giao diện: Segoe UI Semibold của Windows (có đủ chữ tiếng Việt).
+    // Không có thì dùng lại VT323 đi kèm game.
+    {
+        string chars;
+        for (int c = 32; c < 127; c++) chars += (char)c;
+        chars += "àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ"
+                 "ÀÁẢÃẠĂẰẮẲẴẶÂẦẤẨẪẬÈÉẺẼẸÊỀẾỂỄỆÌÍỈĨỊÒÓỎÕỌÔỒỐỔỖỘƠỜỚỞỠỢÙÚỦŨỤƯỪỨỬỮỰỲÝỶỸỴĐ–—…•·←→↑↓";
+        int count = 0;
+        int* cps = LoadCodepoints(chars.c_str(), &count);
+        const char* sysFont = "C:/Windows/Fonts/seguisb.ttf";
+        if (FileExists(sysFont)) fontPixel = LoadFontEx(sysFont, 96, cps, count);
+        if (fontPixel.texture.id == 0 || fontPixel.glyphCount <= 1) {
+            fontPixel = LoadFontEx("assets/VT323-Regular.ttf", 64, cps, count);
+            gFontScale = 2.15f;
+            gFontYOff = 0.60f;
+        }
+        UnloadCodepoints(cps);
+        GenTextureMipmaps(&fontPixel.texture);
+        SetTextureFilter(fontPixel.texture, TEXTURE_FILTER_TRILINEAR);
+    }
+
+    LoadMusicPlayer();
 }
 
-/**
- * @brief [MỚI] Vẽ đồng hồ của lượt hiện tại ở dòng 10 bảng thông tin.
- * - Có giới hạn giờ: hiện số giây còn lại (còn 5 giây trở xuống thì chữ chuyển màu đỏ).
- * - Không giới hạn: hiện thời gian đã dùng dạng phút:giây.
- * @param elapsed Số giây đã trôi qua từ đầu lượt
- */
-void drawclock(int elapsed) {
-	gotoXY(88, 10);
-	if (_timelimit > 0) {
-		int remain = _timelimit - elapsed;
-		if (remain < 0) remain = 0;
-		setcolor(remain <= 5 ? 12 : 7);
-		cout << padright("Con lai: " + to_string(remain) + " giay", 31);
-		if (remain <= 5 && remain > 0 && elapsed > 0) playsfx(SFX_TICK);   // [MỚI] Tích tắc 5 giây cuối
-	}
-	else {
-		int mm = elapsed / 60, ss = elapsed % 60;
-		string t = (mm < 10 ? "0" : "") + to_string(mm) + ":" + (ss < 10 ? "0" : "") + to_string(ss);
-		setcolor(7);
-		cout << padright("Thoi gian luot: " + t, 31);
-	}
-	setcolor(7);
-	gotoXY(_X, _Y);
+void UnloadGameAssets() {
+    UnloadTexture(texBackground);
+    UnloadTexture(texX);
+    UnloadTexture(texO);
+    UnloadTexture(texMainBackground);
+    UnloadTexture(texLogo);
+    UnloadTexture(texBar);
+    UnloadTexture(texBarHover);
+    for (int i = 0; i < TOTAL_CHARS; i++) {
+        if (texCharAvas[i].id > 0 && texCharAvas[i].id != texChars[i].id) {
+            UnloadTexture(texCharAvas[i]);
+        }
+        UnloadTexture(texChars[i]);
+    }
+    UnloadFont(fontPixel);
+    UnloadMusicPlayer();
 }
 
-/**
- * @brief [MỚI] Hiện 1 dòng thông báo (dòng 19 của bảng thông tin), ví dụ "May dang nghi...".
- */
-void showmessage(const string& text, int color) {
-	gotoXY(88, 19);
-	setcolor(color);
-	cout << padright(text, 31);
-	setcolor(7);
-	gotoXY(_X, _Y);
-}
-
-/**
- * @brief [MỚI] Nhấp nháy ô (r, c) 4 lần bằng dấu "?" nền vàng (dùng cho Gợi ý).
- */
-void blinkcell(int r, int c) {
-	int x = _a[r][c].x, y = _a[r][c].y;
-	for (int i = 0; i < 4; i++) {
-		gotoXY(x, y);
-		setcolor(0, 14);
-		cout << "?";
-		Sleep(180);
-		gotoXY(x, y);
-		setcolor(7, 0);
-		cout << " ";
-		Sleep(180);
-	}
-	setcolor(7);
-	gotoXY(x, y);
-}
-
-/**
- * @brief Hiệu ứng nhấp nháy 5 quân cờ chiến thắng (5 lần, mỗi nhịp 160ms).
- */
-void wineffect(int winner) {
-	showcursor(false);
-	for (int loop = 0; loop < 5; loop++) {
-		setcolor(0, 14);
-		for (auto cell : winCells) {
-			gotoXY(_a[cell.r][cell.c].x, _a[cell.r][cell.c].y);
-			cout << (winner == 1 ? "X" : "O");
-		}
-		Sleep(160);
-
-		for (auto cell : winCells) {
-			gotoXY(_a[cell.r][cell.c].x, _a[cell.r][cell.c].y);
-			setcolor(winner == 1 ? 12 : 10, 0);
-			cout << (winner == 1 ? "X" : "O");
-		}
-		Sleep(160);
-	}
-	showcursor(true);
-}
-
-/**
- * @brief Vẽ lưới bàn cờ psize x psize, mỗi ô rộng 4 ký tự và cao 2 dòng.
- * - [MỚI] Dùng ký tự kẻ khung (┌ ┬ ┐ ├ ┼ ┤ └ ┴ ┘ │ ─) màu xám đậm cho hợp nền tối.
- *   Vị trí các ô không đổi so với bản cũ dùng "+---" và "|".
- * - Các ký tự này là Unicode, nên main() phải bật UTF-8 bằng SetConsoleOutputCP(CP_UTF8).
- */
-void drawboard(int psize) {
-	setcolor(COLOR_DIM);
-	for (int i = 0; i <= psize; i++) {
-		// Chọn bộ ký tự cho đường kẻ ngang: hàng trên cùng, hàng giữa, hàng dưới cùng
-		const char* l = "├"; const char* m = "┼"; const char* r = "┤";
-		if (i == 0)     { l = "┌"; m = "┬"; r = "┐"; }
-		if (i == psize) { l = "└"; m = "┴"; r = "┘"; }
-
-		gotoXY(BOARD_LEFT, BOARD_TOP + 2 * i);
-		cout << l;
-		for (int j = 0; j < psize; j++)
-			cout << "───" << (j == psize - 1 ? r : m);
-
-		if (i < psize) {
-			gotoXY(BOARD_LEFT, BOARD_TOP + 2 * i + 1);
-			for (int j = 0; j <= psize; j++)
-				cout << (j < psize ? "│   " : "│");
-		}
-	}
-	// [MỚI] Góc trái màn hình (cột 1..33): mặt trời nhỏ, chân trời, cây dừa
-	drawsun(17, 11, 5);
-	drawgrid(1, 33, 11, 14, 0);
-	drawpalm(5, 16, false, 5);
-
-	setcolor(COLOR_TEXT);
-	gotoXY(_X, _Y);
-}
-
-/**
- * @brief Vẽ lại toàn bộ quân X (hồng neon) và O (cyan neon) đang có trên bàn cờ.
- */
 void redrawchess() {
-	for (int i = 0; i < boardsize; i++) {
-		for (int j = 0; j < boardsize; j++) {
-			if (_a[i][j].c == 1) {
-				gotoXY(_a[i][j].x, _a[i][j].y);
-				setcolor(12);
-				cout << "X";
-			}
-			else if (_a[i][j].c == -1) {
-				gotoXY(_a[i][j].x, _a[i][j].y);
-				setcolor(10);
-				cout << "O";
-			}
-		}
-	}
-	setcolor(7);
+    for (int i = 0; i < boardsize; i++) {
+        for (int j = 0; j < boardsize; j++) {
+            int posX = BOARD_OFFSET_X + j * CELL_SIZE;
+            int posY = BOARD_OFFSET_Y + i * CELL_SIZE;
+            Rectangle destRect = { (float)posX + 2.0f, (float)posY + 2.0f, (float)CELL_SIZE - 4.0f, (float)CELL_SIZE - 4.0f };
+
+            // Làm nổi bật nước đi vừa đánh: ô kính sáng mờ
+            float scale = 1.0f;
+            if (i == _lastRow && j == _lastCol) {
+                GlassFill(destRect, 8.0f, Color{ 255, 255, 255, 34 });
+                GlassStroke(destRect, 8.0f, 1.5f, Color{ 255, 214, 10, 200 });
+
+                // Hiệu ứng "bật" khi vừa đặt quân: phóng từ 0 lên hơi quá cỡ rồi về 1
+                float t = (float)((GetTime() - _lastPlaceTime) / 0.22);
+                if (t >= 0.0f && t < 1.0f) {
+                    const float c1 = 1.70158f, c3 = c1 + 1.0f;
+                    scale = 1.0f + c3 * powf(t - 1.0f, 3.0f) + c1 * powf(t - 1.0f, 2.0f);
+                }
+            }
+            DrawStone(destRect, _a[i][j].c, 1.0f, scale);
+        }
+    }
 }
 
-// ======================================================================
-//                 HIỆU ỨNG BIỂN HIỆU NEON (chớp, đổi màu)
-// ======================================================================
-// Ý tưởng: trong lúc chờ người chơi bấm phím, readkey() gọi neontick() liên tục.
-// Cứ mỗi 80ms, neontick() vẽ lại các thứ "đang sáng đèn" với màu mới:
-//  - Chữ CARO lớn (nếu màn hình đang có): màu chạy dọc các dòng, thỉnh thoảng tắt phụt rồi sáng lại.
-//  - Tiêu đề nhỏ của màn hình (NEW GAME, SETTINGS...): đổi màu và chớp.
-//  - Thanh sáng ở mục menu đang chọn: nền đổi qua lại hồng neon <-> hồng tím (nhấp nháy).
-// Các biến static dưới đây nhớ "cái gì đang ở đâu" trên màn hình hiện tại.
-
-static int _titleY = -1;              // Dòng của chữ CARO lớn đang hiện (-1 = không có)
-static string _labelText;             // Tiêu đề nhỏ đang hiện
-static int _labelX = -1, _labelY = -1;
-static int _barX = -1, _barY = -1, _barW = 0;   // Thanh sáng đang ở đâu (-1 = không có)
-static int _barRestore = COLOR_TEXT;             // Màu chữ trả lại cho dòng khi thanh sáng rời đi
-static int _ticks = 0;                // Đếm số "nhịp" 80ms đã qua
-
-/**
- * @brief [MỚI] Đèn neon có đang "tắt phụt" ở nhịp tick không?
- * - Mẫu 64 nhịp: '1' = sáng, '0' = tắt. Phần lớn là sáng, thỉnh thoảng chớp "tắt-sáng-tắt" như đèn sắp hỏng.
- */
-bool neonoff(int tick) {
-	static const char* PATTERN = "1111111111111111111111110101111111111111111111111111100111111111";
-	return _neon && PATTERN[tick % 64] == '0';
+// Ảnh nền chủ đề học sinh gốc (giữ đúng tỉ lệ, cắt giữa); kính phía trên sẽ khúc xạ ảnh này
+void DrawBackgroundCover(Texture2D tex) {
+    if (tex.id <= 0 || tex.width <= 0 || tex.height <= 0) {
+        DrawWallpaper();
+        return;
+    }
+    float scale = (float)SCREEN_WIDTH / (float)tex.width;
+    if ((float)SCREEN_HEIGHT / (float)tex.height > scale) {
+        scale = (float)SCREEN_HEIGHT / (float)tex.height;
+    }
+    float srcW = (float)SCREEN_WIDTH / scale;
+    float srcH = (float)SCREEN_HEIGHT / scale;
+    Rectangle sourceBg = { ((float)tex.width - srcW) / 2.0f, ((float)tex.height - srcH) / 2.0f, srcW, srcH };
+    Rectangle destBg = { 0.0f, 0.0f, (float)SCREEN_WIDTH, (float)SCREEN_HEIGHT };
+    DrawTexturePro(tex, sourceBg, destBg, { 0.0f, 0.0f }, 0.0f, WHITE);
 }
 
-/**
- * @brief [MỚI] Xóa màn hình. Dùng hàm này THAY CHO system("cls") ở mọi nơi, vì ngoài việc xóa,
- *   nó còn "quên" chữ CARO, tiêu đề, thanh sáng của màn hình cũ. Nếu không quên, neontick()
- *   sẽ vẽ lại chúng lên màn hình mới ở vị trí cũ (bị lem màu).
- */
-void clearscreen() {
-	setcolor(COLOR_TEXT);
-	if (_vt)
-		cout << "\x1b[2J\x1b[3J\x1b[H" << flush;   // [MỚI] Mã ANSI: xóa màn hình bằng màu nền đang chọn (tím đêm)
-	else
-		system("cls");
-	_titleY = -1;
-	_labelY = -1;
-	_barY = -1;
+// Thẻ người chơi bằng kính: ảnh bo góc, tên, danh hiệu
+static void DrawPlayerCard(Rectangle card, const char* label, int charIdx, bool active, Color accent) {
+    float lift = GlassSpring(GlassRectId(card, 5), active ? 1.0f : 0.0f, 260.0f, 20.0f);
+    GlassPanel(card, 26.0f, GLASS_CLEAR);
+    if (lift > 0.01f) {
+        GlassStroke(card, 26.0f, 2.0f, Fade(accent, 0.85f * fminf(lift, 1.0f)));
+    }
+
+    UIText(label, card.x + card.width * 0.5f, card.y + 13, 12, active ? accent : UI_TEXT2, 1, card.width - 24);
+
+    Rectangle art = { card.x + 20, card.y + 40, card.width - 40, card.width - 40 };
+    DrawImageRounded(texChars[charIdx], art, 18.0f);
+    GlassStroke(art, 18.0f, 1.2f, Color{ 255, 255, 255, 60 });
+
+    const char* name = GetCharName(charIdx);
+    UIText(name, card.x + card.width * 0.5f, art.y + art.height + 10, 19, WHITE, 1, card.width - 24);
+    UIText(GetCharTitle(charIdx), card.x + card.width * 0.5f, art.y + art.height + 38, 12, UI_TEXT2, 1, card.width - 24);
 }
 
-/**
- * @brief [MỚI] In tiêu đề màn hình tại (x, y) và đăng ký cho nó chớp như biển neon.
- */
-void neontitle(int x, int y, const string& text) {
-	_labelText = text;
-	_labelX = x;
-	_labelY = y;
-	setcolor(COLOR_TITLE);
-	gotoXY(x, y);
-	cout << text;
-	setcolor(COLOR_TEXT);
+void drawboard(int psize) {
+    DrawBackgroundCover(texBackground);
+
+    // Thời gian tổng ở chính giữa màn hình
+    DrawTotalTimeUI(8);
+
+    // Thẻ người chơi 1 (trái) và 2 / Bot (phải)
+    Rectangle p1Card = { 14, 34, 208, 330 };
+    Rectangle p2Card = { 738, 34, 208, 330 };
+    bool isP1Turn = (_turn && _winner == 2);
+    bool isP2Turn = (!_turn && _winner == 2);
+    DrawPlayerCard(p1Card, Loc("NGƯỜI CHƠI 1 · X", "PLAYER 1 · X"), _player1Char, isP1Turn, UI_PINK);
+    DrawPlayerCard(p2Card, (_botDiff >= 0) ? Loc("MÁY (BOT) · O", "BOT (CPU) · O") : Loc("NGƯỜI CHƠI 2 · O", "PLAYER 2 · O"),
+                   _player2Char, isP2Turn, UI_CYAN);
+
+    // Thanh đếm giờ dưới thẻ của lượt hiện tại
+    if (isP1Turn) {
+        DrawTurnTimerBar((int)p1Card.x + 20, (int)p1Card.y + (int)p1Card.height - 40, (int)p1Card.width - 40);
+    }
+    if (isP2Turn) {
+        if (_botDiff >= 0) {
+            // Ba chấm nhấp nhô kiểu "đang soạn tin"
+            float cx = p2Card.x + p2Card.width * 0.5f;
+            float cy = p2Card.y + p2Card.height - 24.0f;
+            const char* thinking = Loc("Đang suy nghĩ", "Thinking");
+            UIText(thinking, cx, cy - 20, 13, UI_CYAN, 1);
+            for (int k = 0; k < 3; k++) {
+                float ph = (float)GetTime() * 6.0f - k * 0.9f;
+                float a = 0.35f + 0.65f * (0.5f + 0.5f * sinf(ph));
+                DrawCircleV({ cx - 12.0f + k * 12.0f, cy + 6.0f - 3.0f * fmaxf(sinf(ph), 0.0f) }, 3.2f, Fade(UI_CYAN, a));
+            }
+        }
+        else {
+            DrawTurnTimerBar((int)p2Card.x + 20, (int)p2Card.y + (int)p2Card.height - 40, (int)p2Card.width - 40);
+        }
+    }
+
+    const int offX = BOARD_OFFSET_X;
+    const int offY = BOARD_OFFSET_Y;
+    const int cell = CELL_SIZE;
+
+    // Tấm kính bàn cờ (lề trái/trên rộng hơn để ghi tọa độ)
+    Rectangle boardPlate = {
+        (float)offX - 28.0f,
+        (float)offY - 22.0f,
+        (float)(psize * cell) + 42.0f,
+        (float)(psize * cell) + 36.0f
+    };
+    GlassPanel(boardPlate, 24.0f, GLASS_DARK);
+
+    // Tọa độ: chữ cái theo cột, số theo hàng
+    const Color coordCol = Color{ 240, 240, 248, 150 };
+    for (int j = 0; j < psize; j++) {
+        char letter[2] = { (char)('A' + j), 0 };
+        int w = MeasureText(letter, 9);
+        DrawText(letter, offX + j * cell + (cell - w) / 2, offY - 17, 9, coordCol);
+    }
+    for (int i = 0; i < psize; i++) {
+        const char* num = TextFormat("%d", i + 1);
+        int w = MeasureText(num, 9);
+        DrawText(num, offX - 8 - w, offY + i * cell + (cell - 9) / 2, 9, coordCol);
+    }
+
+    // Lưới mảnh, viền ngoài sáng hơn
+    for (int i = 0; i <= psize; i++) {
+        Color lc = (i == 0 || i == psize) ? Color{ 255, 255, 255, 70 } : Color{ 255, 255, 255, 34 };
+        DrawLineEx({ (float)offX, (float)(offY + i * cell) }, { (float)(offX + psize * cell), (float)(offY + i * cell) }, 1.0f, lc);
+        DrawLineEx({ (float)(offX + i * cell), (float)offY }, { (float)(offX + i * cell), (float)(offY + psize * cell) }, 1.0f, lc);
+    }
+
+    // Con trỏ bàn cờ trượt mượt tới ô đang chọn + quân cờ mờ xem trước
+    bool humanTurn = (_winner == 2) && !(_botDiff >= 0 && !_turn);
+    if (_X >= 0 && _X < boardsize && _Y >= 0 && _Y < boardsize) {
+        float cxp = GlassSpring(0xC0450001u, (float)(offX + _X * cell), 520.0f, 32.0f);
+        float cyp = GlassSpring(0xC0450002u, (float)(offY + _Y * cell), 520.0f, 32.0f);
+        Rectangle cur = { cxp + 1.5f, cyp + 1.5f, (float)cell - 3.0f, (float)cell - 3.0f };
+        Rectangle tgt = { (float)offX + _X * cell + 2.0f, (float)offY + _Y * cell + 2.0f, (float)cell - 4.0f, (float)cell - 4.0f };
+        if (humanTurn && _a[_Y][_X].c == 0) {
+            DrawStone(tgt, _turn ? 1 : -1, 0.35f, 0.92f);
+        }
+        GlassFill(cur, 9.0f, Color{ 255, 255, 255, 18 });
+        GlassStroke(cur, 9.0f, 1.6f, _turn ? Fade(UI_PINK, 0.9f) : Fade(UI_CYAN, 0.9f));
+    }
+
+    redrawchess();
+
+    // 3 nút kính dưới bàn cờ: Đi lại, Đi tới, Đầu hàng
+    Vector2 mouse = GetGameMousePosition();
+    const char* labels[3] = {
+        Loc("Đi lại  (U)", "Undo  (U)"), Loc("Đi tới  (R)", "Redo  (R)"), Loc("Đầu hàng", "Resign")
+    };
+    int hot = -1;
+    for (int b = 0; b < 3; b++) {
+        Rectangle r = GetGameButtonRect(b);
+        bool h = CheckCollisionPointRec(mouse, r);
+        if (h) hot = b;
+        GlassButton(r, labels[b], 15, h, (b == 2) ? (h ? GLASS_DANGER : GLASS_CLEAR) : GLASS_CLEAR,
+                    (b == 2 && !h) ? Color{ 255, 130, 120, 255 } : UI_TEXT);
+    }
+    GlassSelection(0xB0A7Du, hot >= 0 ? GetGameButtonRect(hot) : GetGameButtonRect(0), 26.0f, hot >= 0);
+
+    // Ô gợi ý phím tắt dưới thẻ phải
+    Rectangle keys = { 738.0f, 442.0f, 208.0f, 52.0f };
+    GlassPanel(keys, 26.0f, GLASS_CLEAR);
+    UIText(Loc("ESC  Tạm dừng", "ESC  Pause"), keys.x + keys.width * 0.5f, keys.y + 10, 12, UI_TEXT2, 1, keys.width - 24);
+    UIText(Loc("Chuột / phím mũi tên để đi", "Mouse / arrows to move"), keys.x + keys.width * 0.5f, keys.y + 29, 10, UI_TEXT2, 1, keys.width - 24);
+}
+void wineffect(int winner) {
+    if (winCells.empty()) return;
+
+    // Lấy tọa độ tâm 5 ô cờ chiến thắng
+    CellPos firstCell = winCells.front();
+    CellPos lastCell  = winCells.back();
+    Vector2 pStart = { (float)BOARD_OFFSET_X + firstCell.c * CELL_SIZE + CELL_SIZE * 0.5f, (float)BOARD_OFFSET_Y + firstCell.r * CELL_SIZE + CELL_SIZE * 0.5f };
+    Vector2 pEnd   = { (float)BOARD_OFFSET_X + lastCell.c * CELL_SIZE + CELL_SIZE * 0.5f,   (float)BOARD_OFFSET_Y + lastCell.r * CELL_SIZE + CELL_SIZE * 0.5f };
+
+    int winCharIdx = (winner == 1) ? _player1Char : _player2Char;
+    const char* winName = GetCharName(winCharIdx);
+
+    // Chạy tổng cộng 270 frame (~4.5 giây ở 60 FPS từ SetTargetFPS): 3 giây đầu (180 frame) chỉ tỏa sáng hào quang, sau đó mới hiện bảng chiến thắng
+    for (int frame = 0; frame < 270; frame++) {
+        if (WindowShouldClose()) break;
+
+        // Bấm chuột / phím bất kỳ để bỏ qua: lần 1 hiện ngay bảng chiến thắng, lần 2 thoát
+        if (frame > 8 && (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || GetKeyPressed() != 0)) {
+            if (frame < 200) frame = 200;
+            else break;
+        }
+
+        GameBeginDrawing();
+        drawboard(boardsize);
+
+        // 1. Quầng sáng mềm quanh 5 ô thắng, màu theo quân thắng
+        Color winCol = (winner == 1) ? UI_PINK : UI_CYAN;
+        float pulse = (float)sin(frame * 0.12f) * 3.0f + 4.0f;
+        for (auto cell : winCells) {
+            float cx = (float)BOARD_OFFSET_X + cell.c * CELL_SIZE + CELL_SIZE * 0.5f;
+            float cy = (float)BOARD_OFFSET_Y + cell.r * CELL_SIZE + CELL_SIZE * 0.5f;
+            DrawCircleGradient(Vector2{ cx, cy }, (float)CELL_SIZE * 0.75f + pulse, Fade(winCol, 0.40f), Fade(winCol, 0.0f));
+            GlassStroke({ (float)BOARD_OFFSET_X + cell.c * CELL_SIZE + 2, (float)BOARD_OFFSET_Y + cell.r * CELL_SIZE + 2, (float)CELL_SIZE - 4, (float)CELL_SIZE - 4 }, 9.0f, 1.8f, Fade(WHITE, 0.8f));
+        }
+
+        // 2. Tia sáng nối 5 quân, chạy dần từ đầu tới cuối
+        float lt = fminf(frame / 30.0f, 1.0f);
+        lt = 1.0f - powf(1.0f - lt, 3.0f);
+        Vector2 pCur = { pStart.x + (pEnd.x - pStart.x) * lt, pStart.y + (pEnd.y - pStart.y) * lt };
+        DrawLineEx(pStart, pCur, 12.0f, Fade(winCol, 0.25f));
+        DrawLineEx(pStart, pCur, 5.0f, Fade(winCol, 0.9f));
+        DrawLineEx(pStart, pCur, 2.0f, WHITE);
+        DrawCircleV(pStart, 2.5f, WHITE);
+        DrawCircleV(pCur, 2.5f, WHITE);
+
+        // 3. Bảng chiến thắng bằng kính: sau 3 giây mới xuất hiện, phóng to có nảy
+        if (frame >= 180) {
+            float bannerAlpha = (frame < 196) ? ((float)(frame - 180) / 16.0f) : 1.0f;
+            float bt = fminf((frame - 180) / 24.0f, 1.0f);
+            const float c1 = 1.70158f, c3 = c1 + 1.0f;
+            float bs = 0.9f + 0.1f * (1.0f + c3 * powf(bt - 1.0f, 3.0f) + c1 * powf(bt - 1.0f, 2.0f));
+            DrawRectangle(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, Fade(Color{ 5, 6, 20, 255 }, 0.35f * bannerAlpha));
+            Rectangle base = { 250, 140, 452, 252 };
+            Rectangle panel = { base.x + base.width * (1 - bs) * 0.5f, base.y + base.height * (1 - bs) * 0.5f, base.width * bs, base.height * bs };
+            GlassPanel(panel, 30.0f, GLASS_CLEAR, bannerAlpha);
+            GlassStroke(panel, 30.0f, 1.5f, Fade(winCol, 0.7f * bannerAlpha));
+
+            const char* victoryTitle = Loc("Chiến thắng!", "Victory!");
+            int victoryTitleSize = FitTextFontSize(victoryTitle, 22, 10, (int)base.width - 32);
+            DrawText(victoryTitle, (int)base.x + ((int)base.width - MeasureText(victoryTitle, victoryTitleSize)) / 2, 160, victoryTitleSize, Fade(WHITE, bannerAlpha));
+
+            // Ảnh nhân vật chiến thắng
+            Rectangle artBox = { 275, 205, 140, 140 };
+            DrawImageRounded(texChars[winCharIdx], artBox, 22.0f, Fade(WHITE, bannerAlpha));
+            // Tên vinh danh
+            const int detailsX = 435;
+            const int detailsWidth = 245;
+            int nameSize = FitTextFontSize(winName, 20, 9, detailsWidth);
+            const char* charTitle = GetCharTitle(winCharIdx);
+            int charTitleSize = FitTextFontSize(charTitle, 14, 9, detailsWidth);
+            const char* stoneLabel = (winner == 1 ? Loc("Quân cờ: X", "Stone: X") : Loc("Quân cờ: O", "Stone: O"));
+            int stoneSize = FitTextFontSize(stoneLabel, 15, 9, detailsWidth);
+            const char* victoryLabel = Loc("Xuất sắc thắng ván!", "Splendid victory!");
+            int victoryLabelSize = FitTextFontSize(victoryLabel, 15, 9, detailsWidth);
+            DrawText(winName, detailsX, 225, nameSize, Fade(winCol, bannerAlpha));
+            DrawText(charTitle, detailsX, 255, charTitleSize, Fade(LIGHTGRAY, bannerAlpha));
+            DrawText(stoneLabel, detailsX, 280, stoneSize, Fade(RAYWHITE, bannerAlpha));
+            DrawText(victoryLabel, detailsX, 310, victoryLabelSize, Fade(GREEN, bannerAlpha));
+        }
+
+        if (frame >= 200) {
+            const char* skipHint = Loc("Bấm phím bất kỳ để tiếp tục", "Press any key to continue");
+            DrawText(skipHint, 250 + (452 - MeasureText(skipHint, 9)) / 2, 375, 9, Fade(LIGHTGRAY, 0.8f));
+        }
+
+        GameEndDrawing();
+    }
 }
 
-/**
- * @brief [MỚI] Vẽ lại 1 đoạn dòng (cột x, dòng y, rộng w) với màu mới, giữ nguyên chữ.
- * - ReadConsoleOutputCharacterW: đọc lại các ký tự ĐANG hiện trên màn hình (dạng wchar_t).
- * - WideCharToMultiByte: đổi sang UTF-8 để in lại bằng cout (giữ được ký tự như ═ █).
- * - Cách này dùng được cả trong Windows Terminal (khác với FillConsoleOutputAttribute,
- *   chỉ đổi được 16 màu cơ bản, không ra màu neon).
- */
-static void recolorrow(int x, int y, int w, int fg, int bg) {
-	HANDLE hout = GetStdHandle(STD_OUTPUT_HANDLE);
-	vector<wchar_t> wide(w);
-	DWORD got = 0;
-	ReadConsoleOutputCharacterW(hout, wide.data(), w, { (SHORT)x, (SHORT)y }, &got);
-	char utf8[512];
-	int len = WideCharToMultiByte(CP_UTF8, 0, wide.data(), (int)got, utf8, sizeof(utf8) - 1, NULL, NULL);
-	utf8[len > 0 ? len : 0] = 0;
-	setcolor(fg, bg);
-	gotoXY(x, y);
-	cout << utf8;
-}
-
-// Tô thanh sáng ở nhịp tick: chữ trắng, nền nhấp nháy giữa hồng neon và hồng tím
-static void paintbar(int tick) {
-	if (_barY < 0) return;
-	int oldText = _curText, oldBg = _curBg;
-	int bg = (_neon && (tick / 4) % 2) ? 13 : 12;
-	recolorrow(_barX, _barY, _barW, 15, bg);
-	setcolor(oldText, oldBg);   // Trả lại màu đang dùng trước đó
-}
-
-/**
- * @brief [MỚI] Đặt thanh sáng neon lên dòng y (từ cột x, rộng width ô).
- * - Thanh cũ (nếu có) được vẽ lại bằng màu restore (màu chữ gốc của dòng đó).
- * @param restore Màu chữ của dòng này khi thanh sáng rời đi (vd menu Pause dùng màu 11)
- */
-void setbar(int x, int y, int width, int restore) {
-	int oldText = _curText, oldBg = _curBg;
-	if (_barY >= 0)
-		recolorrow(_barX, _barY, _barW, _barRestore, 0);
-	_barX = x;
-	_barY = y;
-	_barW = width;
-	_barRestore = restore;
-	paintbar(_ticks);
-	setcolor(oldText, oldBg);
-}
-
-/**
- * @brief [MỚI] Nhịp tim của hiệu ứng neon. readkey() gọi hàm này liên tục lúc chờ phím.
- * - Chỉ làm việc mỗi 80ms (nhanh hơn thì nhấp nháy quá gắt, chậm hơn thì giật).
- * - Vẽ xong thì đưa con trỏ console về chỗ cũ (đang ở đâu thì trả về đó).
- */
-void neontick() {
-	static std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now();
-	auto now = std::chrono::steady_clock::now();
-	if (now - last < std::chrono::milliseconds(80)) return;
-	last = now;
-	_ticks++;
-	if (!_neon) return;
-	if (_titleY < 0 && _labelY < 0 && _barY < 0) return;
-
-	HANDLE hout = GetStdHandle(STD_OUTPUT_HANDLE);
-	CONSOLE_SCREEN_BUFFER_INFO info;
-	GetConsoleScreenBufferInfo(hout, &info);      // Nhớ vị trí con trỏ
-	int oldText = _curText, oldBg = _curBg;       // Nhớ màu đang dùng
-
-	if (_titleY >= 0) drawbigtitle(_titleY, _ticks / 2, neonoff(_ticks));
-	if (_labelY >= 0) {
-		const int colors[4] = { 14, 12, 13, 10 };
-		setcolor(neonoff(_ticks + 9) ? 5 : colors[(_ticks / 6) % 4]);
-		gotoXY(_labelX, _labelY);
-		cout << _labelText;
-	}
-	paintbar(_ticks);
-
-	setcolor(oldText, oldBg);                     // Trả lại màu và vị trí con trỏ như cũ
-	SetConsoleCursorPosition(hout, info.dwCursorPosition);
-}
-
-/**
- * @brief Di chuyển dấu ">" từ mục cũ sang mục mới trong một menu dọc.
- * - [MỚI] barwidth > 0: đặt thanh sáng neon rộng barwidth ô lên mục đang chọn.
- *   barrestore: màu chữ của mục khi thanh sáng rời đi.
- * - Lần vẽ đầu của một màn hình (preoption == option) thì không trả màu thanh cũ, vì màn hình đã bị xóa.
- */
-void movearrow(int startX, int startY, int step, int preoption, int option, int barwidth, int barrestore) {
-	if (preoption != option) playsfx(SFX_MOVE);   // Tiếng "tích" khi đổi mục
-	if (preoption == option) _barY = -1;           // Màn hình mới: quên thanh sáng cũ
-	gotoXY(startX, startY + (preoption - 1) * step);
-	cout << " ";
-	gotoXY(startX, startY + (option - 1) * step);
-	cout << ">";
-	if (barwidth > 0) setbar(startX, startY + (option - 1) * step, barwidth, barrestore);
-	gotoXY(startX, startY + (option - 1) * step);
-}
-
-/**
- * @brief [MỚI] Click chuột vừa rồi trúng mục thứ mấy của một menu dọc?
- * - Menu có total mục, mục 1 ở dòng startY, mỗi mục cách nhau step dòng, mỗi mục cao height dòng.
- * - Chỉ xét dòng (_mouseY), không xét cột: click chỗ nào trên dòng của mục cũng được.
- * @return int: số thứ tự mục (1..total), hoặc 0 nếu click không trúng mục nào
- */
-int clickedoption(int startY, int step, int total, int height) {
-	int dy = _mouseY - startY;
-	if (dy < 0) return 0;
-	int opt = dy / step + 1;
-	if (opt > total || dy % step >= height) return 0;
-	return opt;
-}
-
-/**
- * @brief [MỚI] Vẽ chữ "CARO" cỡ lớn (5 dòng, rộng 32 cột), mỗi dòng 1 màu như ánh hoàng hôn.
- * @param y Dòng bắt đầu vẽ. Chữ được căn giữa màn hình 120 cột.
- * @param phase Dịch bảng màu đi phase bước (dùng để tạo hiệu ứng màu chạy)
- * @param dim true = vẽ màu tối (giây phút đèn neon "tắt phụt")
- */
-void drawbigtitle(int y, int phase, bool dim) {
-	const string rows[5] = {
-		" ██████  █████  ██████   ██████ ",
-		"██      ██   ██ ██   ██ ██    ██",
-		"██      ███████ ██████  ██    ██",
-		"██      ██   ██ ██   ██ ██    ██",
-		" ██████ ██   ██ ██   ██  ██████ "
-	};
-	const int colors[5] = { 13, 12, 9, 6, 14 };     // Hồng tím -> hồng neon -> cam -> hổ phách -> vàng (như hoàng hôn)
-	const int x = (120 - 32) / 2;
-	for (int i = 0; i < 5; i++) {
-		// [MỚI] phase dịch màu xuống từng dòng -> màu như đang chạy trong ống neon. dim: đèn tắt -> tím tối
-		setcolor(dim ? 5 : colors[(i + phase) % 5]);
-		gotoXY(x, y + i);
-		cout << rows[i];
-	}
-	setcolor(COLOR_TEXT);
-}
-
-/**
- * @brief [MỚI] Vẽ khung chữ nhật viền đôi ╔═╗ ║ ╚═╝ tại (x, y), rộng w, cao h.
- */
-void drawframe(int x, int y, int w, int h, int color) {
-	setcolor(color);
-	string horiz;
-	for (int i = 0; i < w - 2; i++) horiz += "═";
-	gotoXY(x, y);
-	cout << "╔" << horiz << "╗";
-	for (int i = 1; i < h - 1; i++) {
-		gotoXY(x, y + i);         cout << "║";
-		gotoXY(x + w - 1, y + i); cout << "║";
-	}
-	gotoXY(x, y + h - 1);
-	cout << "╚" << horiz << "╝";
-	setcolor(COLOR_TEXT);
-}
-
-// ======================================================================
-//              CẢNH HOÀNG HÔN NEON (phong cách thành phố biển về đêm)
-// ======================================================================
-
-/**
- * @brief [MỚI] Đổi bảng màu của console sang bảng màu neon, và đặt font Consolas.
- * - Console chỉ có 16 "ô màu" (số 0..15). Bình thường ô 0 là đen, ô 12 là đỏ, ...
- *   Hàm SetConsoleScreenBufferInfoEx cho phép ta đổi MÀU THẬT (RGB) của từng ô.
- *   Code cũ vẫn dùng setcolor(12) như trước, nhưng giờ số 12 hiện ra màu hồng neon.
- * - RGB(r, g, b): pha màu từ đỏ, xanh lá, xanh dương (mỗi thành phần 0..255).
- * - Font Consolas có đủ ký tự kẻ khung và khối (█ ═ ┼ ...), nên không bị hiện dấu "?".
- * - Lưu ý: chỉ có tác dụng trong Windows Console Host (cửa sổ console truyền thống).
- */
-void applytheme() {
-	HANDLE hout = GetStdHandle(STD_OUTPUT_HANDLE);
-
-	// 1) Font Consolas cỡ 18
-	CONSOLE_FONT_INFOEX font = {};
-	font.cbSize = sizeof(font);
-	font.dwFontSize.Y = 18;
-	font.FontFamily = FF_DONTCARE;
-	font.FontWeight = FW_NORMAL;
-	const wchar_t* face = L"Consolas";               // Chép tên font từng ký tự (chuỗi "rộng" wchar_t)
-	for (int i = 0; face[i] != 0; i++) font.FaceName[i] = face[i];
-	SetCurrentConsoleFontEx(hout, FALSE, &font);
-
-	// 2) Bảng 16 màu neon
-	CONSOLE_SCREEN_BUFFER_INFOEX info = {};
-	info.cbSize = sizeof(info);
-	if (!GetConsoleScreenBufferInfoEx(hout, &info)) return;
-	for (int i = 0; i < 16; i++)   // Bảng màu RGB lấy từ NEON_RGB (khai báo cạnh hàm setcolor)
-		info.ColorTable[i] = RGB(NEON_RGB[i][0], NEON_RGB[i][1], NEON_RGB[i][2]);
-	// Lỗi "kinh điển" của hàm này: mỗi lần gọi Set, cửa sổ bị thu nhỏ 1 ô. Cộng bù 1 để giữ nguyên.
-	info.srWindow.Right++;
-	info.srWindow.Bottom++;
-	SetConsoleScreenBufferInfoEx(hout, &info);
-}
-
-// Cây dừa (vẽ bằng ký tự). Hàng trên là tán lá, phía dưới là thân cong.
-static const char* PALM[] = {
-	"     __.--.__   __     ",
-	" _.-'  _..._ '-'  '-.  ",
-	"'   .-'  |  '-.  _   ' ",
-	"   /   _/|\\_   \\/ \\    ",
-	"  '   / /|\\ \\   '      ",
-	"       / | \\           ",
-	"         |             ",
-	"         \\             ",
-	"          |            ",
-	"          |            ",
-	"          /            ",
-	"         |             ",
-	"      ___|___          "
-};
-static const int PALM_ROWS = 13;
-static const int PALM_WIDTH = 23;
-
-/**
- * @brief [MỚI] Vẽ cây dừa tại (x, y). mirror = true: lật ngang (cây bên phải nghiêng ngược lại).
- * - Chỉ vẽ ký tự khác khoảng trắng, để không xóa những thứ đã vẽ phía sau.
- * - Lật ngang = đảo ngược chuỗi, rồi đổi '/' thành '\' và ngược lại.
- */
-void drawpalm(int x, int y, bool mirror, int color) {
-	setcolor(color);
-	for (int i = 0; i < PALM_ROWS; i++) {
-		string row = padright(PALM[i], PALM_WIDTH);
-		if (mirror) {
-			reverse(row.begin(), row.end());
-			for (char& ch : row) {
-				if (ch == '/') ch = '\\';
-				else if (ch == '\\') ch = '/';
-			}
-		}
-		for (int j = 0; j < PALM_WIDTH; j++) {
-			if (row[j] == ' ') continue;
-			gotoXY(x + j, y + i);
-			cout << row[j];
-		}
-	}
-	setcolor(COLOR_TEXT);
-}
-
-/**
- * @brief [MỚI] Vẽ mặt trời lặn: nửa hình tròn nằm trên đường chân trời, màu chuyển từ vàng xuống hồng,
- *   nửa dưới có các sọc ngang (kiểu tranh retro thập niên 80).
- * @param cx Cột tâm mặt trời; horizon Dòng chân trời; R Bán kính (tính theo số dòng)
- * - Ký tự console cao gấp đôi bề ngang, nên bề ngang mỗi dòng = 2 * sqrt(R^2 - d^2).
- */
-void drawsun(int cx, int horizon, int R) {
-	const int colors[6] = { 14, 14, 6, 9, 12, 13 };   // Từ trên xuống: vàng -> cam -> hồng
-	for (int d = R; d >= 1; d--) {                    // d = khoảng cách từ dòng đang vẽ tới chân trời
-		int y = horizon - d;
-		int band = (R - d) * 6 / R;                    // Dòng này thuộc dải màu nào (0..5)
-		if (d <= R / 2 && d % 2 == 0) continue;        // Nửa dưới: chừa trống dòng chẵn -> sọc ngang
-		double h = d - 0.5;
-		int half = (int)round(2.0 * sqrt(R * R - h * h));
-		setcolor(colors[band]);
-		gotoXY(cx - half, y);
-		for (int i = 0; i < 2 * half; i++) cout << "█";
-	}
-	setcolor(COLOR_TEXT);
-}
-
-/**
- * @brief [MỚI] Vẽ đường chân trời và lưới mặt đất "phối cảnh": các đường dọc hội tụ về giữa,
- *   các đường ngang chạy về phía người xem (phase đổi theo thời gian để tạo cảm giác chuyển động).
- * @param x1, x2 Vùng cột được vẽ; horizon Dòng chân trời; bottom Dòng cuối của lưới
- */
-void drawgrid(int x1, int x2, int horizon, int bottom, int phase) {
-	int cx = (x1 + x2) / 2;
-	setcolor(13);
-	gotoXY(x1, horizon);
-	for (int x = x1; x <= x2; x++) cout << "═";
-
-	for (int y = horizon + 1; y <= bottom; y++) {
-		gotoXY(x1, y);
-		bool line = ((y - horizon + phase) % 2 == 0);   // Dòng có đường ngang hay không
-		setcolor(3);
-		for (int x = x1; x <= x2; x++) cout << (line ? "─" : " ");
-	}
-	setcolor(5);
-	int H = bottom - horizon;
-	for (int k = -8; k <= 8; k++) {                      // 17 đường dọc tỏa ra từ giữa
-		for (int y = horizon + 1; y <= bottom; y++) {
-			double t = (double)(y - horizon) / H;         // Càng xuống dưới càng tỏa rộng
-			int x = cx + (int)round(k * (x2 - x1) / 14.0 * t);
-			if (x < x1 || x > x2) continue;
-			gotoXY(x, y);
-			cout << (k == 0 ? "│" : (k < 0 ? "/" : "\\"));
-		}
-	}
-	setcolor(COLOR_TEXT);
-}
-
-/**
- * @brief [MỚI] Rắc sao ngẫu nhiên lên bầu trời (dòng y1..y2), tránh vùng chữ tiêu đề (cột 40..80).
- */
-void drawstars(int y1, int y2, int count) {
-	for (int i = 0; i < count; i++) {
-		int x = 1 + rand() % 118, y = y1 + rand() % (y2 - y1 + 1);
-		if (x >= 40 && x <= 80) continue;
-		setcolor(rand() % 3 == 0 ? 15 : COLOR_DIM);
-		gotoXY(x, y);
-		cout << (rand() % 4 == 0 ? '+' : '.');
-	}
-	setcolor(COLOR_TEXT);
-}
-
-/**
- * @brief [MỚI] Màn hình bìa: trời đêm đầy sao + pháo hoa, chữ CARO màu hoàng hôn, mặt trời sọc,
- *   2 cây dừa, lưới chân trời chuyển động. Chờ tới khi bấm phím hoặc click.
- * - Pháo hoa: mỗi "tia" (Spark) có vị trí, vận tốc, tuổi thọ và màu. Mỗi khung hình (50ms) xóa tia
- *   ở chỗ cũ, cho bay tiếp (trọng lực kéo xuống), vẽ lại. Tia già dần thì mờ: '*' -> '+' -> '.'.
- * - Pháo hoa chỉ nổ ở 2 bên bầu trời (dòng 1..8), không đè lên chữ tiêu đề.
- */
-void coverscreen() {
-	struct Spark { double x, y, dx, dy; int life, color; };
-	const int SKY_TOP = 1, SKY_BOTTOM = 8;
-	const int HORIZON = 21, GROUND = 26;
-	const int palette[5] = { 12, 13, 10, 14, 9 };
-	const double PI = 3.14159265358979;
-
-	clearscreen();
-	showcursor(false);
-	drawstars(1, 11, 70);
-	drawbigtitle(2);
-	setcolor(10);
-	gotoXY(46, 8);  cout << "*  NEON  SUNSET  EDITION  *";
-	drawsun(60, HORIZON, 9);
-	drawgrid(1, 118, HORIZON, GROUND, 0);
-	drawpalm(1, 9, false, 5);
-	drawpalm(96, 9, true, 5);
-	if (!hasmusic()) {
-		setcolor(COLOR_DIM);
-		gotoXY(23, 29);
-		cout << "(Chua co nhac nen: chep file nhac vao thu muc music, dat ten bgm.mp3)";
-	}
-
-	vector<Spark> sparks;
-	int frame = 0;
-	while (1) {
-		// Bắn 1 quả pháo hoa mỗi 10 khung hình, luân phiên bên trái / bên phải
-		if (frame % 10 == 0) {
-			double cx = (frame / 10) % 2 == 0 ? 6 + rand() % 28 : 86 + rand() % 28;
-			double cy = SKY_TOP + 2 + rand() % 3;
-			int color = palette[rand() % 5];
-			for (int k = 0; k < 12; k++) {          // 12 tia tỏa đều (mỗi tia cách 30 độ)
-				double angle = k * PI / 6;
-				double speed = 0.8 + (rand() % 5) / 10.0;
-				// Ký tự cao gấp đôi bề ngang -> nhân dx thêm 2 để vòng nổ trông tròn
-				sparks.push_back({ cx, cy, cos(angle) * speed * 2, sin(angle) * speed * 0.8, 8 + rand() % 4, color });
-			}
-		}
-
-		// Cập nhật từng tia (duyệt ngược để xóa khỏi vector an toàn)
-		for (int i = (int)sparks.size() - 1; i >= 0; i--) {
-			Spark& sp = sparks[i];
-			int ox = (int)round(sp.x), oy = (int)round(sp.y);
-			bool oldInside = oy >= SKY_TOP && oy <= SKY_BOTTOM && ox >= 1 && ox <= 118 && !(ox >= 40 && ox <= 80);
-			if (oldInside) {
-				gotoXY(ox, oy);
-				cout << ' ';
-			}
-			sp.x += sp.dx;
-			sp.y += sp.dy;
-			sp.dy += 0.07;      // Trọng lực
-			sp.dx *= 0.92;      // Sức cản không khí
-			sp.life--;
-			int nx = (int)round(sp.x), ny = (int)round(sp.y);
-			bool inside = ny >= SKY_TOP && ny <= SKY_BOTTOM && nx >= 1 && nx <= 118 && !(nx >= 40 && nx <= 80);
-			if (sp.life <= 0 || !inside) {
-				sparks.erase(sparks.begin() + i);
-				continue;
-			}
-			setcolor(sp.life > 3 ? sp.color : COLOR_DIM);
-			gotoXY(nx, ny);
-			cout << (sp.life > 6 ? '*' : (sp.life > 3 ? '+' : '.'));
-		}
-
-		// Lưới mặt đất "chạy" về phía người xem: đổi phase mỗi 6 khung hình
-		if (frame % 6 == 0) {
-			drawgrid(1, 118, HORIZON, GROUND, frame / 6);
-			drawpalm(1, 9, false, 5);      // Vẽ lại cây dừa vì gốc cây nằm trên đường chân trời
-			drawpalm(96, 9, true, 5);
-		}
-
-		// [MỚI] Biển hiệu neon: chữ CARO màu chạy + thỉnh thoảng tắt phụt; dòng phụ đề chớp riêng
-		if (_neon && frame % 2 == 0) {
-			drawbigtitle(2, frame / 4, neonoff(frame / 2));
-			setcolor(neonoff(frame / 2 + 30) ? 5 : 10);
-			gotoXY(46, 8);
-			cout << "*  NEON  SUNSET  EDITION  *";
-		}
-
-		// Dòng nhắc nhấp nháy
-		setcolor((frame / 10) % 2 ? 12 : 14);
-		gotoXY(38, 28);
-		cout << "Bam phim bat ky hoac click chuot de bat dau";
-
-		int k = pollinput();
-		if (k != CMD_NONE && k != -1 && k != CMD_HOVER && k != CMD_WHEELUP && k != CMD_WHEELDOWN)
-			break;   // Có phím hoặc click -> vào game (chỉ rê / lăn chuột thì chưa)
-		Sleep(50);
-		frame++;
-	}
-	playsfx(SFX_SELECT);
-	setcolor(COLOR_TEXT);
-}
-
-/**
- * @brief Vẽ giao diện Menu chính theo phong cách hoàng hôn neon:
- *   sao, chữ CARO, 2 cây dừa, khung menu ở giữa, lưới chân trời phía dưới.
- */
-void drawmainscreen() {
-	clearscreen();
-	drawstars(1, 9, 45);
-	drawbigtitle(1);
-	_titleY = 1;   // [MỚI] Đăng ký chữ CARO cho neontick() làm chớp
-	setcolor(COLOR_DIM);
-	gotoXY(36, 7);
-	cout << "W/S, mui ten hoac chuot de chon  -  Enter / click de vao";
-	drawgrid(1, 118, 25, 29, 0);
-	drawpalm(2, 12, false, 5);
-	drawpalm(95, 12, true, 5);
-	drawframe(45, 10, 31, 15, COLOR_FRAME);
-
-	string option[] = { "", "New Game", "Load Game", "Statistics", "Setting", "Credit", "Exit" };
-	setcolor(COLOR_TEXT);
-	for (int i = 1; i <= 6; i++) {
-		gotoXY(55, 10 + 2 * i);
-		cout << option[i];
-	}
-}
-
-/**
- * @brief Vòng lặp Menu chính.
- * - Đây là vòng lặp DUY NHẤT "sống" suốt chương trình. Khi vào màn hình con, ta gọi hàm con;
- *   hàm con chạy xong sẽ return về đây, rồi menu chính tự vẽ lại. Chọn Exit thì return về main().
- * - Phím lên/xuống lấy theo Settings (_keyup, _keydown); phím mũi tên luôn dùng được.
- */
-void mainscreen() {
-	const int startX = 53;
-	const int startY = 12;
-	const int step = 2;
-	const int totaloption = 6;
-
-	int option = 1;
-
-	drawmainscreen();
-	showcursor(false);
-	movearrow(startX, startY, step, option, option, 22);
-
-	while (1) {
-		int move = readkey(true);   // true: nhận cả sự kiện rê chuột
-		if (move == CMD_HOVER) {   // [MỚI] Rê chuột lên mục nào thì chọn mục đó (chưa vào)
-			int hovered = clickedoption(startY, step, totaloption);
-			if (hovered != 0 && hovered != option && _mouseX >= startX - 2 && _mouseX <= startX + 22) {
-				movearrow(startX, startY, step, option, hovered, 22);
-				option = hovered;
-			}
-			continue;
-		}
-		if (move == CMD_CLICK) {   // [MỚI] Click chuột trái = chọn mục đó rồi Enter
-			int clicked = clickedoption(startY, step, totaloption);
-			if (clicked == 0) continue;   // Click ra ngoài các mục -> bỏ qua
-			if (clicked != option) movearrow(startX, startY, step, option, clicked, 22);
-			option = clicked;
-			move = _keyenter;
-		}
-		if (move == _keyenter) playsfx(SFX_SELECT);   // [MỚI] Tiếng chọn
-		int preoption = option;
-
-		if (move == _keyup) {
-			option = (option == 1) ? totaloption : option - 1;
-		}
-		else if (move == _keydown) {
-			option = (option == totaloption) ? 1 : option + 1;
-		}
-		else if (move == _keyenter) {
-			if (option == 6) return;      // Exit: quay về main() để thoát chương trình
-
-			if (option == 1) newgamescreen();
-			else if (option == 2) loadgamescreen();
-			else if (option == 3) statscreen();
-			else if (option == 4) settingscreen();
-			else if (option == 5) creditscreen();   // [MỚI]
-
-			// Màn hình con đã return -> vẽ lại menu chính, giữ nguyên mục đang chọn
-			drawmainscreen();
-			showcursor(false);
-			movearrow(startX, startY, step, option, option, 22);
-			continue;
-		}
-		if (option != preoption) {
-			movearrow(startX, startY, step, preoption, option, 22);
-		}
-	}
-}
-
-/**
- * @brief [MỚI] Vẽ màn hình New Game (tách ra để vẽ lại được khi quay về từ màn hình Bot).
- */
-void drawnewgamescreen(int option) {
-	clearscreen();
-	showcursor(false);
-	const int startX = 50;
-	const int startY = 13;
-	const int step = 4;
-	drawframe(44, 10, 32, 11, COLOR_FRAME);   // [MỚI] Khung + tiêu đề
-	neontitle(56, 8, "NEW GAME");
-	gotoXY(startX + 2, startY);
-	cout << "Play With Friend";
-	gotoXY(startX + 2, startY + step);
-	cout << "Play With Bot";
-	movearrow(startX, startY, step, option, option, 20);
-}
-
-/**
- * @brief Màn hình chọn chế độ chơi mới.
- * - Enter "Play With Friend": [MỚI] chọn luật, rồi chơi 2 người. Xong thì về Menu chính.
- * - Enter "Play With Bot": vào màn hình chọn độ khó. Nếu bấm ESC ở đó thì quay lại màn hình này.
- * - ESC: quay về Menu chính (bằng return).
- */
-void newgamescreen() {
-	const int startX = 50;
-	const int startY = 13;
-	const int step = 4;
-	const int totaloption = 2;
-
-	int option = 1;
-	drawnewgamescreen(option);
-
-	while (1) {
-		int move = readkey(true);   // true: nhận cả sự kiện rê chuột
-		if (move == CMD_HOVER) {   // [MỚI] Rê chuột lên mục nào thì chọn mục đó (chưa vào)
-			int hovered = clickedoption(startY, step, totaloption);
-			if (hovered != 0 && hovered != option && _mouseX >= startX - 2 && _mouseX <= startX + 20) {
-				movearrow(startX, startY, step, option, hovered, 20);
-				option = hovered;
-			}
-			continue;
-		}
-		if (move == CMD_CLICK) {   // [MỚI] Click chuột trái = chọn mục đó rồi Enter
-			int clicked = clickedoption(startY, step, totaloption);
-			if (clicked == 0) continue;   // Click ra ngoài các mục -> bỏ qua
-			if (clicked != option) movearrow(startX, startY, step, option, clicked, 20);
-			option = clicked;
-			move = _keyenter;
-		}
-		if (move == _keyenter) playsfx(SFX_SELECT);   // [MỚI] Tiếng chọn
-		int preoption = option;
-
-		if (move == _keyup) {
-			option = (option == 1) ? totaloption : option - 1;
-		}
-		else if (move == _keydown) {
-			option = (option == totaloption) ? 1 : option + 1;
-		}
-		else if (move == _keyenter) {
-			if (option == 1) {
-				if (rulescreen()) {    // Chọn luật xong -> vào chơi
-					PvP();
-					return;
-				}
-			}
-			else if (PvBscreen())      // Đã chơi với máy xong -> về Menu chính
-				return;
-			drawnewgamescreen(option); // Bấm ESC ở màn hình con -> vẽ lại màn hình này
-			continue;
-		}
-		else if (move == 27) {
-			return;
-		}
-		if (option != preoption) {
-			movearrow(startX, startY, step, preoption, option, 20);
-		}
-	}
-}
-
-/**
- * @brief [MỚI] Màn hình chọn luật trước khi vào ván.
- * - "Chan 2 dau": 5 quân liên tiếp nhưng bị quân địch chặn cả 2 đầu thì CHƯA thắng.
- * - "Tu do": cứ 5 quân liên tiếp là thắng.
- * - Mục được chọn sẵn là luật đang dùng (_block2ends). Chọn xong thì luật này cũng thành mặc định
- *   cho ván sau (giống mục Block 2 Ends trong Setting).
- * @return bool: true nếu đã chọn (Enter), false nếu bấm ESC quay lại
- */
-bool rulescreen() {
-	clearscreen();
-	showcursor(false);
-	const int startX = 30;
-	const int startY = 12;
-	const int step = 4;
-	const int totaloption = 2;
-
-	drawframe(26, 10, 76, 11, COLOR_FRAME);  // [MỚI] Khung
-	neontitle(53, 8, "CHON LUAT CHOI");
-	gotoXY(startX + 2, startY);            cout << "Chan 2 dau";
-	gotoXY(startX + 6, startY + 1);        cout << "5 quan lien tiep nhung bi quan dich chan CA 2 DAU -> chua thang";
-	gotoXY(startX + 2, startY + step);     cout << "Tu do";
-	gotoXY(startX + 6, startY + step + 1); cout << "Cu 5 quan lien tiep la thang";
-	setcolor(8);
-	gotoXY(startX, startY + 2 * step + 2); cout << "Enter: chon      ESC: quay lai";
-	setcolor(7);
-
-	int option = _block2ends ? 1 : 2;
-	movearrow(startX, startY, step, option, option, 16);
-
-	while (1) {
-		int move = readkey(true);   // true: nhận cả sự kiện rê chuột
-		if (move == CMD_HOVER) {   // [MỚI] Rê chuột lên mục nào thì chọn mục đó (chưa vào)
-			int hovered = clickedoption(startY, step, totaloption, 2);
-			if (hovered != 0 && hovered != option && _mouseX >= startX - 2 && _mouseX <= startX + 16) {
-				movearrow(startX, startY, step, option, hovered, 16);
-				option = hovered;
-			}
-			continue;
-		}
-		if (move == CMD_CLICK) {   // [MỚI] Click chuột trái = chọn mục đó rồi Enter
-			int clicked = clickedoption(startY, step, totaloption, 2);
-			if (clicked == 0) continue;   // Click ra ngoài các mục -> bỏ qua
-			if (clicked != option) movearrow(startX, startY, step, option, clicked, 16);
-			option = clicked;
-			move = _keyenter;
-		}
-		if (move == _keyenter) playsfx(SFX_SELECT);   // [MỚI] Tiếng chọn
-		int preoption = option;
-
-		if (move == _keyup) {
-			option = (option == 1) ? totaloption : option - 1;
-		}
-		else if (move == _keydown) {
-			option = (option == totaloption) ? 1 : option + 1;
-		}
-		else if (move == _keyenter) {
-			_block2ends = (option == 1);
-			return true;
-		}
-		else if (move == 27) {
-			return false;
-		}
-		if (option != preoption) {
-			movearrow(startX, startY, step, preoption, option, 16);
-		}
-	}
-}
-
-/**
- * @brief [MỚI] Vẽ bảng thống kê: mỗi chế độ 1 dòng gồm Thắng, Thua, Hòa, Tỉ lệ thắng.
- */
-void drawstatscreen() {
-	clearscreen();
-	showcursor(false);
-	const int x = 26;
-
-	drawframe(22, 7, 76, 11, COLOR_FRAME);   // [MỚI] Khung quanh bảng
-	neontitle(52, 5, "THONG KE KET QUA");
-	setcolor(11);
-	gotoXY(x, 8);
-	cout << padright("Che do", 22) << padright("Thang", 10) << padright("Thua", 10) << padright("Hoa", 10) << "Ti le thang";
-	setcolor(7);
-	gotoXY(x, 9);
-	cout << string(68, '-');
-
-	string names[4] = { "2 nguoi (X / O)", "Voi may - De", "Voi may - Thuong", "Voi may - Kho" };
-	for (int i = 0; i < 4; i++) {
-		int win = _stats[i][0], lose = _stats[i][1], draw = _stats[i][2];
-		int total = win + lose + draw;
-		string rate = (total == 0) ? "-" : to_string(win * 100 / total) + "%";   // Chia nguyên, làm tròn xuống
-		gotoXY(x, 10 + 2 * i);
-		cout << padright(names[i], 22) << padright(to_string(win), 10) << padright(to_string(lose), 10)
-			<< padright(to_string(draw), 10) << rate;
-	}
-
-	setcolor(8);
-	gotoXY(x, 19); cout << "* Che do 2 nguoi: Thang = X thang, Thua = O thang";
-	gotoXY(x, 20); cout << "* Che do voi may: Thang / Thua tinh cho ban (quan X)";
-	setcolor(7);
-	gotoXY(x, 23); cout << "R: xoa toan bo thong ke          ESC: quay lai menu";
-}
-
-/**
- * @brief [MỚI] Màn hình Thống kê. R: xóa (có hỏi lại), ESC: quay về Menu chính.
- */
-void statscreen() {
-	drawstatscreen();
-	while (1) {
-		int key = readkey();
-		if (key == 27) return;
-		if (key == 'R') {
-			gotoXY(26, 25);
-			setcolor(12);
-			cout << "Ban chac chan muon xoa het thong ke? (Y/N)";
-			setcolor(7);
-			if (readkey() == 'Y') {
-				for (int i = 0; i < 4; i++)
-					for (int j = 0; j < 3; j++)
-						_stats[i][j] = 0;
-				savestats();
-			}
-			drawstatscreen();
-		}
-	}
-}
-
-/**
- * @brief [MỚI] Vẽ thanh cuộn dọc tại cột x, từ dòng y, cao height dòng.
- * - Dòng trên cùng là ▲, dưới cùng là ▼, ở giữa là "rãnh" ░ và "con trượt" █.
- * - Con trượt dài theo tỉ lệ visible / total (phần đang thấy so với cả danh sách),
- *   và nằm ở vị trí theo tỉ lệ first / total (đang xem từ phần tử thứ mấy).
- * @param total Tổng số phần tử; visible Số phần tử thấy được cùng lúc; first Phần tử đầu tiên đang thấy
- */
-void drawscrollbar(int x, int y, int height, int total, int visible, int first) {
-	int track = height - 2;                                  // Chiều dài rãnh (trừ 2 mũi tên)
-	int thumb = track;                                       // Danh sách vừa màn hình -> con trượt dài hết rãnh
-	int pos = 0;
-	if (total > visible) {
-		thumb = max(1, track * visible / total);
-		pos = (track - thumb) * first / (total - visible);   // first đi từ 0 tới (total - visible)
-	}
-	setcolor(COLOR_FRAME);
-	gotoXY(x, y); cout << "▲";
-	gotoXY(x, y + height - 1); cout << "▼";
-	for (int i = 0; i < track; i++) {
-		bool inThumb = (i >= pos && i < pos + thumb);
-		setcolor(inThumb ? 13 : COLOR_DIM);
-		gotoXY(x, y + 1 + i);
-		cout << (inThumb ? "█" : "░");
-	}
-	setcolor(COLOR_TEXT);
-}
-
-/**
- * @brief [MỚI] Xử lý chung cho mọi danh sách cuộn: đổi phím / chuột thành "chọn mục nào".
- * - Lên/xuống, lăn chuột: dời 1 mục. Click ▲ / ▼: dời 1 mục. Click rãnh: dời 1 trang.
- * - Sau đó chỉnh first để mục đang chọn luôn nằm trong vùng nhìn thấy.
- * @return bool: true nếu phím này đã được xử lý (là phím cuộn)
- */
-bool scrollinput(int key, int& selected, int& first, int total, int visible, int barX, int barY, int barH) {
-	int old = selected;
-	if (key == _keyup || key == CMD_WHEELUP) selected--;
-	else if (key == _keydown || key == CMD_WHEELDOWN) selected++;
-	else if (key == CMD_CLICK && _mouseX == barX && _mouseY >= barY && _mouseY < barY + barH) {
-		if (_mouseY == barY) selected--;                         // Click ▲
-		else if (_mouseY == barY + barH - 1) selected++;         // Click ▼
-		else if (_mouseY < barY + barH / 2) selected -= visible; // Click nửa trên rãnh: lên 1 trang
-		else selected += visible;                                // Click nửa dưới rãnh: xuống 1 trang
-	}
-	else return false;
-
-	selected = max(0, min(total - 1, selected));
-	if (selected < first) first = selected;                       // Mục chọn ở trên vùng nhìn -> cuộn lên
-	if (selected >= first + visible) first = selected - visible + 1; // ... ở dưới -> cuộn xuống
-	if (selected != old) playsfx(SFX_MOVE);
-	return true;
-}
-
-/**
- * @brief Vẽ 1 slot trong danh sách (khung cao 4 dòng, rộng 74 cột, bắt đầu cột 22).
- * - Dòng 1: tên slot + ngày giờ lưu. Dòng 2: chế độ chơi, số nước, lượt tiếp theo. Trống thì "(Trong)".
- * - Slot đang chọn: viền đôi màu vàng và dấu ">".
- */
-void drawslot(int slot, int y, bool choosing) {
-	const int x = 22, inner = 72;
-	bool turn = true;
-	int moves = 0, level = 0;
-	string when, info;
-	bool used = peekSlot(slot, turn, moves, level, when);
-	if (used) {
-		string mode = (level == 0) ? "2 nguoi" : "Voi may (" + botlevelname(level) + ")";
-		info = mode + "  |  " + to_string(moves) + " nuoc  |  Luot tiep: " + (turn ? "X" : "O");
-	}
-	else
-		info = "(Trong)";
-	string title = (choosing ? " > Slot " : "   Slot ") + to_string(slot + 1);
-	if (used && when != "") title += "     Luu luc: " + when;
-
-	string edge = choosing ? "═" : "─";
-	string horiz;
-	for (int i = 0; i < inner; i++) horiz += edge;
-	setcolor(choosing ? 14 : COLOR_DIM);
-	gotoXY(x, y);     cout << (choosing ? "╔" : "┌") << horiz << (choosing ? "╗" : "┐");
-	gotoXY(x, y + 1); cout << (choosing ? "║" : "│");
-	setcolor(choosing ? 14 : COLOR_TEXT);                     cout << padright(title, inner);
-	setcolor(choosing ? 14 : COLOR_DIM);                      cout << (choosing ? "║" : "│");
-	gotoXY(x, y + 2); cout << (choosing ? "║" : "│");
-	setcolor(used ? (choosing ? 11 : COLOR_TEXT) : COLOR_DIM); cout << padright("     " + info, inner);
-	setcolor(choosing ? 14 : COLOR_DIM);                      cout << (choosing ? "║" : "│");
-	gotoXY(x, y + 3); cout << (choosing ? "╚" : "└") << horiz << (choosing ? "╝" : "┘");
-	setcolor(COLOR_TEXT);
-}
-
-/**
- * @brief [MỚI] Màn hình chọn slot, dùng chung cho LƯU (saving = true) và TẢI (saving = false).
- * - 10 slot nhưng mỗi lúc chỉ thấy 4 slot -> có thanh cuộn bên phải (cuộn bằng phím, con lăn, click ▲▼).
- * - Enter / click vào slot: chọn. Tải mà slot trống -> báo lỗi. Lưu đè slot có sẵn -> hỏi lại Y/N.
- * - X: xóa slot đang chọn (hỏi lại Y/N). ESC / click phải: quay lại.
- * @return int: slot được chọn (0..SAVE_SLOTS-1), hoặc -1 nếu quay lại
- */
-int slotpicker(bool saving) {
-	const int VISIBLE = 4;                  // Số slot thấy cùng lúc
-	const int listY = 6, rowH = 4, gap = 1; // Slot đầu ở dòng 6, mỗi slot cao 4 dòng + 1 dòng cách
-	const int barX = 97, barY = 6, barH = VISIBLE * (rowH + gap) - gap;
-	const int msgY = 25;
-	int selected = 0, first = 0;
-
-	clearscreen();
-	showcursor(false);
-	drawframe(19, 4, 82, 23, COLOR_FRAME);
-	neontitle(54, 2, saving ? "SAVE GAME" : "LOAD GAME");
-	setcolor(COLOR_DIM);
-	gotoXY(21, 27);
-	cout << "Enter/click: " << (saving ? "luu" : "tai") << "  |  X: xoa slot  |  Lan chuot, mui ten: cuon  |  ESC: quay lai";
-
-	bool redraw = true;
-	while (1) {
-		if (redraw) {
-			for (int i = 0; i < VISIBLE; i++)
-				drawslot(first + i, listY + i * (rowH + gap), first + i == selected);
-			drawscrollbar(barX, barY, barH, SAVE_SLOTS, VISIBLE, first);
-			redraw = false;
-		}
-		int key = readkey(true);
-		if (key == CMD_HOVER) {   // [MỚI] Rê chuột lên slot nào thì chọn slot đó
-			int dy = _mouseY - listY;
-			if (_mouseX >= 22 && _mouseX <= 95 && dy >= 0 && dy % (rowH + gap) < rowH && dy / (rowH + gap) < VISIBLE) {
-				int now = first + dy / (rowH + gap);
-				if (now != selected) {
-					selected = now;
-					playsfx(SFX_MOVE);
-					redraw = true;
-				}
-			}
-			continue;
-		}
-		if (scrollinput(key, selected, first, SAVE_SLOTS, VISIBLE, barX, barY, barH)) {
-			gotoXY(22, msgY); cout << string(74, ' ');   // Xóa thông báo cũ
-			redraw = true;
-			continue;
-		}
-		if (key == 27) return -1;
-
-		if (key == CMD_CLICK) {   // Click vào 1 slot = chọn slot đó rồi Enter
-			int dy = _mouseY - listY;
-			if (_mouseX < 22 || _mouseX > 95 || dy < 0 || dy % (rowH + gap) >= rowH || dy / (rowH + gap) >= VISIBLE) continue;
-			selected = first + dy / (rowH + gap);
-			for (int i = 0; i < VISIBLE; i++)
-				drawslot(first + i, listY + i * (rowH + gap), first + i == selected);
-			key = _keyenter;
-		}
-
-		bool turn; int moves, level; string when;
-		bool used = peekSlot(selected, turn, moves, level, when);
-
-		if (key == 'X') {   // Xóa slot
-			if (!used) continue;
-			gotoXY(22, msgY); setcolor(12);
-			cout << padright("Xoa slot " + to_string(selected + 1) + "? Y = co, phim khac = khong", 74);
-			setcolor(COLOR_TEXT);
-			if (readkey() == 'Y') {
-				deleteSlot(selected);
-				playsfx(SFX_UNDO);
-			}
-			gotoXY(22, msgY); cout << string(74, ' ');
-			redraw = true;
-			continue;
-		}
-		if (key != _keyenter) continue;
-
-		playsfx(SFX_SELECT);
-		if (!saving && !used) {
-			playsfx(SFX_ERROR);
-			gotoXY(22, msgY); setcolor(12);
-			cout << padright("Slot " + to_string(selected + 1) + " trong hoac file bi hong, chon slot khac!", 74);
-			setcolor(COLOR_TEXT);
-			continue;
-		}
-		if (saving && used) {
-			gotoXY(22, msgY); setcolor(14);
-			cout << padright("Slot " + to_string(selected + 1) + " da co du lieu. Ghi de? Y = co, phim khac = khong", 74);
-			setcolor(COLOR_TEXT);
-			int answer = readkey();
-			gotoXY(22, msgY); cout << string(74, ' ');
-			if (answer != 'Y' && answer != CMD_CLICK) continue;
-		}
-		return selected;
-	}
-}
-
-/**
- * @brief Màn hình Load Game: chọn slot rồi chơi tiếp ván đã lưu (đúng chế độ, luật, lịch sử đã lưu).
- */
-void loadgamescreen() {
-	int slot = slotpicker(false);
-	if (slot < 0) return;
-	if (loadGameData(slotFileName(slot)))
-		playgame(true);
-}
-
-/**
- * @brief Hộp thoại tạm dừng (Pause) giữa trận.
- * @return int: 1 nếu chọn Continue, 2 nếu chọn Exit
- */
-int pausescreen() {
-	showcursor(false);
-	const int boxX = 47;
-	const int boxY = 11;
-
-	setcolor(11);
-	gotoXY(boxX, boxY);     cout << "+--------------------------+";
-	gotoXY(boxX, boxY + 1); cout << "|        PAUSE GAME        |";
-	gotoXY(boxX, boxY + 2); cout << "+--------------------------+";
-	gotoXY(boxX, boxY + 3); cout << "|                          |";
-	gotoXY(boxX, boxY + 4); cout << "|     Continue             |";
-	gotoXY(boxX, boxY + 5); cout << "|                          |";
-	gotoXY(boxX, boxY + 6); cout << "|     Exit                 |";
-	gotoXY(boxX, boxY + 7); cout << "|                          |";
-	gotoXY(boxX, boxY + 8); cout << "+--------------------------+";
-
-	const int startX = boxX + 4;
-	const int startY = boxY + 4;
-	const int step = 2;
-	const int totaloption = 2;
-
-	int option = 1;
-	setcolor(14);
-	movearrow(startX, startY, step, option, option, 22, 11);
-
-	while (1) {
-		int move = readkey(true);   // true: nhận cả sự kiện rê chuột
-		if (move == CMD_HOVER) {   // [MỚI] Rê chuột lên mục nào thì chọn mục đó (chưa vào)
-			int hovered = clickedoption(startY, step, totaloption);
-			if (hovered != 0 && hovered != option && _mouseX >= startX - 2 && _mouseX <= startX + 22) {
-				movearrow(startX, startY, step, option, hovered, 22, 11);
-				option = hovered;
-			}
-			continue;
-		}
-		if (move == CMD_CLICK) {   // [MỚI] Click chuột trái = chọn mục đó rồi Enter
-			int clicked = clickedoption(startY, step, totaloption);
-			if (clicked == 0) continue;   // Click ra ngoài các mục -> bỏ qua
-			if (clicked != option) movearrow(startX, startY, step, option, clicked, 22, 11);
-			option = clicked;
-			move = _keyenter;
-		}
-		if (move == _keyenter) playsfx(SFX_SELECT);   // [MỚI] Tiếng chọn
-		int preoption = option;
-		if (move == _keydown)
-			option = (option == totaloption) ? 1 : option + 1;
-		else if (move == _keyup)
-			option = (option == 1) ? totaloption : option - 1;
-		else if (move == _keyenter) {
-			setcolor(7);
-			showcursor(true);
-			return option;
-		}
-
-		if (option != preoption) {
-			setcolor(14);
-			movearrow(startX, startY, step, preoption, option, 22, 11);
-		}
-	}
-}
-
-/**
- * @brief Hộp thoại hỏi lưu ván cờ trước khi thoát.
- * - [SỬA] Không bắt gõ tên file nữa (trước đây gõ bừa tạo ra file lạ như "ksdjahf",
- *   và màn hình Load cũng không tìm được file đó). Giờ người chơi bấm phím 1, 2 hoặc 3
- *   để lưu vào slot tương ứng. Màn hình Load đọc đúng các slot này.
- * - [SỬA] Xong thì chỉ return, không tự gọi mainscreen().
- */
-void exitconfirmscreen() {
-	showcursor(false);
-	const int boxX = 47;
-	const int boxY = 11;
-
-	setcolor(11);
-	gotoXY(boxX, boxY);     cout << "+--------------------------+";
-	gotoXY(boxX, boxY + 1); cout << "|     BAN CO MUON LUU?     |";
-	gotoXY(boxX, boxY + 2); cout << "+--------------------------+";
-	gotoXY(boxX, boxY + 3); cout << "|                          |";
-	gotoXY(boxX, boxY + 4); cout << "|     Save Game            |";
-	gotoXY(boxX, boxY + 5); cout << "|                          |";
-	gotoXY(boxX, boxY + 6); cout << "|     Don't Save           |";
-	gotoXY(boxX, boxY + 7); cout << "|                          |";
-	gotoXY(boxX, boxY + 8); cout << "+--------------------------+";
-
-	const int startX = boxX + 4;
-	const int startY = boxY + 4;
-	const int step = 2;
-	const int totaloption = 2;
-
-	int option = 1;
-	setcolor(14);
-	movearrow(startX, startY, step, option, option, 22, 11);
-
-	while (1) {
-		int move = readkey(true);   // true: nhận cả sự kiện rê chuột
-		if (move == CMD_HOVER) {   // [MỚI] Rê chuột lên mục nào thì chọn mục đó (chưa vào)
-			int hovered = clickedoption(startY, step, totaloption);
-			if (hovered != 0 && hovered != option && _mouseX >= startX - 2 && _mouseX <= startX + 22) {
-				movearrow(startX, startY, step, option, hovered, 22, 11);
-				option = hovered;
-			}
-			continue;
-		}
-		if (move == CMD_CLICK) {   // [MỚI] Click chuột trái = chọn mục đó rồi Enter
-			int clicked = clickedoption(startY, step, totaloption);
-			if (clicked == 0) continue;   // Click ra ngoài các mục -> bỏ qua
-			if (clicked != option) movearrow(startX, startY, step, option, clicked, 22, 11);
-			option = clicked;
-			move = _keyenter;
-		}
-		if (move == _keyenter) playsfx(SFX_SELECT);   // [MỚI] Tiếng chọn
-		int preoption = option;
-		if (move == _keydown)
-			option = (option == totaloption) ? 1 : option + 1;
-		else if (move == _keyup)
-			option = (option == 1) ? totaloption : option - 1;
-		else if (move == _keyenter) {
-			if (option == 2) {          // Don't Save
-				setcolor(7);
-				return;
-			}
-
-			// [SỬA] Save Game: mở danh sách 10 slot (cuộn được) để chọn chỗ lưu
-			int slot = slotpicker(true);
-			if (slot < 0) {         // Bấm ESC ở danh sách slot -> thoát mà không lưu
-				setcolor(COLOR_TEXT);
-				return;
-			}
-			bool ok = saveGameData(slotFileName(slot));
-			gotoXY(22, 25);
-			setcolor(ok ? 10 : 12);
-			cout << padright(ok ? "Da luu vao slot " + to_string(slot + 1) + "!" : "Loi khi luu file!", 74);
-			Sleep(900);
-			setcolor(COLOR_TEXT);
-			return;
-		}
-
-		if (option != preoption) {
-			setcolor(14);
-			movearrow(startX, startY, step, preoption, option, 22, 11);
-		}
-	}
-}
-
-/**
- * @brief [MỚI] Vẽ màn hình chọn độ khó Bot (tách ra để vẽ lại được khi quay về từ màn hình chọn luật).
- */
-void drawpvbscreen(int option) {
-	clearscreen();
-	showcursor(false);
-	const int startX = 40;
-	const int startY = 11;
-	const int step = 4;
-
-	drawframe(36, 9, 54, 13, COLOR_FRAME);   // [MỚI] Khung
-	neontitle(54, 7, "CHON DO KHO");
-	string level[] = { "Easy", "Medium", "Hard" };
-	string note[] = { "may hay danh lung tung", "chon nuoc tot nhat truoc mat", "nghi truoc 4 nuoc" };
-	for (int i = 0; i < 3; i++) {
-		gotoXY(startX + 2, startY + step * i);
-		cout << padright(level[i], 10);
-		setcolor(8);
-		cout << "(" << note[i] << ")";
-		setcolor(7);
-	}
-	movearrow(startX, startY, step, option, option, 12);
-}
-
-/**
- * @brief Màn hình chọn độ khó Bot (Easy, Medium, Hard).
- * - Enter: [MỚI] chọn luật, rồi bắt đầu chơi với Bot ở mức đang chọn. Bạn luôn cầm X, đi trước.
- * - ESC ở màn hình chọn luật: quay lại màn hình này. ESC ở đây: trả về false.
- * @return bool: true nếu đã vào chơi, false nếu bấm ESC quay lại
- */
-bool PvBscreen() {
-	const int startX = 40;
-	const int startY = 11;
-	const int step = 4;
-	const int totaloption = 3;
-
-	int option = 1;
-	drawpvbscreen(option);
-
-	while (1) {
-		int move = readkey(true);   // true: nhận cả sự kiện rê chuột
-		if (move == CMD_HOVER) {   // [MỚI] Rê chuột lên mục nào thì chọn mục đó (chưa vào)
-			int hovered = clickedoption(startY, step, totaloption);
-			if (hovered != 0 && hovered != option && _mouseX >= startX - 2 && _mouseX <= startX + 12) {
-				movearrow(startX, startY, step, option, hovered, 12);
-				option = hovered;
-			}
-			continue;
-		}
-		if (move == CMD_CLICK) {   // [MỚI] Click chuột trái = chọn mục đó rồi Enter
-			int clicked = clickedoption(startY, step, totaloption);
-			if (clicked == 0) continue;   // Click ra ngoài các mục -> bỏ qua
-			if (clicked != option) movearrow(startX, startY, step, option, clicked, 12);
-			option = clicked;
-			move = _keyenter;
-		}
-		if (move == _keyenter) playsfx(SFX_SELECT);   // [MỚI] Tiếng chọn
-		int preoption = option;
-
-		if (move == _keyup) {
-			option = (option == 1) ? totaloption : option - 1;
-		}
-		else if (move == _keydown) {
-			option = (option == totaloption) ? 1 : option + 1;
-		}
-		else if (move == _keyenter) {
-			if (rulescreen()) {
-				PvB(option);   // option: 1 = Easy, 2 = Medium, 3 = Hard
-				return true;
-			}
-			drawpvbscreen(option);
-			continue;
-		}
-		else if (move == 27)
-			return false;
-		if (option != preoption) {
-			movearrow(startX, startY, step, preoption, option, 12);
-		}
-	}
-}
-
-// ======================================================================
-//                    SETTING: DANH SÁCH CUỘN ĐƯỢC
-// ======================================================================
-// Mỗi mục cài đặt được mô tả bằng 1 dòng trong bảng SETTING_ITEMS (tên, loại, lời giải thích).
-// Muốn thêm mục mới: thêm 1 dòng vào bảng, rồi thêm cách đọc/đổi giá trị trong các hàm bên dưới.
-// Danh sách dài hơn khung nên có thanh cuộn (giống danh sách slot).
-
-enum SettingType { ST_TOGGLE, ST_PERCENT, ST_TIME, ST_KEY, ST_ACTION };
-struct SettingItem {
-	const char* label;   // Tên hiện trên màn hình
-	SettingType type;    // Loại: bật/tắt, phần trăm, thời gian, phím, hành động
-	const char* help;    // Lời giải thích hiện bên dưới danh sách
-};
-static const SettingItem SETTING_ITEMS[] = {
-	{ "Music",         ST_TOGGLE,  "Bat / tat nhac nen (file music\\bgm.mp3)" },
-	{ "Music Volume",  ST_PERCENT, "Am luong nhac nen, moi buoc 10%" },
-	{ "Sound FX",      ST_TOGGLE,  "Tieng danh co, chon menu, thang / thua ..." },
-	{ "Block 2 Ends",  ST_TOGGLE,  "Luat mac dinh: bi chan ca 2 dau thi chua thang" },
-	{ "Time/Turn",     ST_TIME,    "Gioi han giay moi luot, het gio la thua van" },
-	{ "Neon Effect",   ST_TOGGLE,  "Tieu de va thanh menu chop nhu bien neon" },
-	{ "Move Up",       ST_KEY,     "Enter roi bam phim moi (khong dung U, H)" },
-	{ "Move Down",     ST_KEY,     "Enter roi bam phim moi (khong dung U, H)" },
-	{ "Move Left",     ST_KEY,     "Enter roi bam phim moi (khong dung U, H)" },
-	{ "Move Right",    ST_KEY,     "Enter roi bam phim moi (khong dung U, H)" },
-	{ "Reset Default", ST_ACTION,  "Enter: dua tat ca cai dat ve mac dinh" }
-};
-static const int SETTING_COUNT = sizeof(SETTING_ITEMS) / sizeof(SETTING_ITEMS[0]);   // Số mục = kích thước mảng / kích thước 1 phần tử
-static const int TIME_VALUES[5] = { 0, 15, 30, 60, 120 };   // Các mức giới hạn giờ (0 = tắt)
-
-// Mục bật/tắt thứ i đang trỏ vào biến nào
-static bool* toggleof(int i) {
-	if (i == 0) return &_music;
-	if (i == 2) return &_sound;
-	if (i == 3) return &_block2ends;
-	if (i == 5) return &_neon;
-	return nullptr;
-}
-
-// Mục phím thứ i (6..9) đang trỏ vào biến phím nào
-static int* keyof(int i) {
-	int* keys[4] = { &_keyup, &_keydown, &_keyleft, &_keyright };
-	return (i >= 6 && i <= 9) ? keys[i - 6] : nullptr;
-}
-
-// Chữ hiện ở cột giá trị
-static string settingvalue(int i) {
-	switch (SETTING_ITEMS[i].type) {
-	case ST_TOGGLE:  return *toggleof(i) ? "<  ON  >" : "<  OFF >";
-	case ST_PERCENT: return "< " + padright(to_string(_volume) + "%", 4) + " >";
-	case ST_TIME:    return "< " + padright(_timelimit == 0 ? "OFF" : to_string(_timelimit) + "s", 4) + " >";
-	case ST_KEY:     return string("[ ") + (char)*keyof(i) + " ]";
-	default:         return ">> Enter <<";
-	}
-}
-
-/**
- * @brief Đổi giá trị mục i. dir = +1 (phải) hoặc -1 (trái). wrap = true: hết thì quay vòng (khi click).
- */
-static void changevalue(int i, int dir, bool wrap) {
-	SettingType type = SETTING_ITEMS[i].type;
-	if (type == ST_TOGGLE) {
-		bool* v = toggleof(i);
-		*v = !*v;
-	}
-	else if (type == ST_PERCENT) {
-		_volume += dir * 10;
-		if (_volume > 100) _volume = wrap ? 0 : 100;
-		if (_volume < 0) _volume = wrap ? 100 : 0;
-	}
-	else if (type == ST_TIME) {
-		int idx = 0;
-		for (int k = 0; k < 5; k++)
-			if (TIME_VALUES[k] == _timelimit) idx = k;
-		idx += dir;
-		if (idx > 4) idx = wrap ? 0 : 4;
-		if (idx < 0) idx = wrap ? 4 : 0;
-		_timelimit = TIME_VALUES[idx];
-	}
-	else return;
-	if (i == 0 || i == 1) updatemusic();   // Bật/tắt nhạc, đổi âm lượng có hiệu lực ngay
-	playsfx(SFX_MOVE);
-}
-
-// Đưa mọi cài đặt về mặc định
-static void resetdefaults() {
-	_music = true;  _volume = 50;  _sound = true;  _block2ends = true;  _timelimit = 0;  _neon = true;
-	_keyup = 'W';  _keydown = 'S';  _keyleft = 'A';  _keyright = 'D';
-	updatemusic();
-	playsfx(SFX_UNDO);
-}
-
-/**
- * @brief Màn hình Setting: danh sách 11 mục, thấy 7 mục cùng lúc, có thanh cuộn bên phải.
- * - Lên/xuống, lăn chuột, click ▲▼: chọn mục (danh sách tự cuộn theo).
- * - Trái/phải hoặc click dấu < >: đổi giá trị. Enter hoặc click vào mục: giá trị kế tiếp / đổi phím / reset.
- * - Rê chuột lên mục nào thì mục đó được chọn.
- * - ESC: LƯU cài đặt vào settings.txt rồi quay về menu.
- */
-void settingscreen() {
-	const int VISIBLE = 7, listX = 37, listY = 7, step = 2, rowW = 44;
-	const int barX = 83, barY = 7, barH = VISIBLE * step - 1;
-	const int helpY = 22;
-	int selected = 0, first = 0;
-
-	clearscreen();
-	showcursor(false);
-	drawframe(34, 4, 52, 22, COLOR_FRAME);
-	neontitle(56, 2, "SETTINGS");
-	setcolor(COLOR_DIM);
-	gotoXY(26, 27);
-	cout << "Trai/Phai: doi gia tri  |  Enter/click: chon  |  ESC: luu & quay lai";
-
-	bool redraw = true;
-	while (1) {
-		// Vẽ các mục đang thấy, thanh cuộn, lời giải thích, thanh sáng (chỉ khi có thay đổi)
-		if (redraw) {
-		for (int v = 0; v < VISIBLE; v++) {
-			int i = first + v;
-			gotoXY(listX, listY + v * step);
-			setcolor(i == selected ? 14 : COLOR_TEXT);
-			cout << (i == selected ? "> " : "  ") << padright(SETTING_ITEMS[i].label, 18) << padright(settingvalue(i), rowW - 20);
-		}
-		drawscrollbar(barX, barY, barH, SETTING_COUNT, VISIBLE, first);
-		setcolor(11);
-		gotoXY(listX, helpY);
-		cout << padright(SETTING_ITEMS[selected].help, rowW);
-		movearrow(listX, listY, step, selected - first + 1, selected - first + 1, rowW);   // Thanh sáng
-		redraw = false;
-		}
-
-		int key = readkey(true);
-		int dy = _mouseY - listY;   // Chuột đang ở dòng thứ mấy của danh sách
-		bool onRow = (_mouseX >= listX && _mouseX < listX + rowW && dy >= 0 && dy % step == 0 && dy / step < VISIBLE);
-		if (key == CMD_HOVER) {     // [MỚI] Rê chuột lên mục nào thì chọn mục đó
-			if (onRow && first + dy / step != selected) {
-				selected = first + dy / step;
-				playsfx(SFX_MOVE);
-				redraw = true;
-			}
-			continue;
-		}
-		redraw = true;              // Mọi thao tác khác: vẽ lại sau khi xử lý
-		if (scrollinput(key, selected, first, SETTING_COUNT, VISIBLE, barX, barY, barH)) continue;
-		if (key == 27) {
-			savesettings();
-			return;
-		}
-		if (key == CMD_CLICK) {   // Click vào 1 mục
-			if (!onRow) continue;
-			selected = first + dy / step;
-			SettingType t = SETTING_ITEMS[selected].type;
-			int valueX = listX + 20;   // Cột bắt đầu của giá trị, vd "<  ON  >"
-			if (t == ST_TOGGLE || t == ST_PERCENT || t == ST_TIME) {
-				// [MỚI] Click đúng dấu "<" thì giảm, đúng dấu ">" thì tăng
-				if (_mouseX >= valueX && _mouseX <= valueX + 1) { changevalue(selected, -1, false); continue; }
-				if (_mouseX >= valueX + 6 && _mouseX <= valueX + 8) { changevalue(selected, 1, false); continue; }
-			}
-			key = _keyenter;      // Click chỗ khác trên dòng = như bấm Enter
-		}
-
-		SettingType type = SETTING_ITEMS[selected].type;
-		bool valueType = (type == ST_TOGGLE || type == ST_PERCENT || type == ST_TIME);
-		if (valueType && (key == _keyleft || key == _keyright))
-			changevalue(selected, key == _keyright ? 1 : -1, false);
-		else if (valueType && key == _keyenter)
-			changevalue(selected, 1, true);
-		else if (type == ST_ACTION && key == _keyenter)
-			resetdefaults();
-		else if (type == ST_KEY && key == _keyenter) {
-			gotoXY(listX, helpY);
-			setcolor(14);
-			cout << padright(string("Bam phim moi cho ") + SETTING_ITEMS[selected].label + " ...", rowW);
-			int newKey = readkey();
-
-			// Hợp lệ: ký tự in được (chữ, số, dấu), không phải U/H, không trùng phím của hướng khác
-			bool valid = (newKey >= 33 && newKey <= 126 && newKey != KEY_UNDO && newKey != KEY_HINT);
-			for (int k = 6; k <= 9; k++)
-				if (k != selected && *keyof(k) == newKey) valid = false;
-			if (valid) {
-				*keyof(selected) = newKey;
-				playsfx(SFX_SELECT);
-			}
-			else {
-				playsfx(SFX_ERROR);
-				gotoXY(listX, helpY);
-				setcolor(12);
-				cout << padright("Phim khong hop le hoac bi trung!", rowW);
-				Sleep(900);
-			}
-		}
-	}
-}
-
-// ======================================================================
-//                              CREDITS
-// ======================================================================
-
-/**
- * @brief [MỚI] Màn hình Credits: chữ chạy từ dưới lên như cuối phim.
- * - Tự cuộn mỗi 0,4 giây. Lên/xuống, lăn chuột, click ▲▼: tự cuộn tay (tạm dừng chạy tự động 3 giây).
- * - ESC, Enter hoặc click phải: quay lại menu.
- * - TODO: sửa các dòng "(dien ...)" trong mảng lines thành thông tin của bạn / nhóm bạn.
- */
-void creditscreen() {
-	struct Line { string text; int color; };
-	const vector<Line> lines = {
-		{ "CARO 12 x 12", 14 },
-		{ "NEON SUNSET EDITION", 13 },
-		{ "", 7 },
-		{ "~ Do an mon Nhap mon lap trinh ~", 11 },
-		{ "", 7 },
-		{ "--- NHOM THUC HIEN ---", 12 },
-		{ "Ho ten: (dien ten cua ban)", 7 },
-		{ "MSSV: (dien MSSV)", 7 },
-		{ "Lop: (dien lop)", 7 },
-		{ "", 7 },
-		{ "--- GIANG VIEN HUONG DAN ---", 12 },
-		{ "(dien ten giang vien)", 7 },
-		{ "", 7 },
-		{ "--- LAP TRINH ---", 12 },
-		{ "Ngon ngu: C++", 7 },
-		{ "Giao dien: Windows Console API", 7 },
-		{ "Am thanh: thu vien winmm", 7 },
-		{ "Cong cu: Visual Studio, VS Code", 7 },
-		{ "", 7 },
-		{ "--- TINH NANG ---", 12 },
-		{ "Choi 2 nguoi / choi voi may 3 cap do", 7 },
-		{ "May: cham diem + Minimax, cat tia Alpha-Beta", 7 },
-		{ "Undo, goi y nuoc di, dong ho tung luot", 7 },
-		{ "Luu / tai 10 slot, thong ke ket qua", 7 },
-		{ "Dieu khien bang ban phim va chuot", 7 },
-		{ "Giao dien neon hoang hon", 7 },
-		{ "", 7 },
-		{ "--- AM THANH ---", 12 },
-		{ "Hieu ung: tu tong hop bang song am", 7 },
-		{ "Nhac nen: (ten bai hat - tac gia)", 7 },
-		{ "", 7 },
-		{ "--- HO TRO ---", 12 },
-		{ "Tro ly lap trinh: Claude (Anthropic)", 7 },
-		{ "", 7 },
-		{ "", 7 },
-		{ "CAM ON BAN DA CHOI!", 14 },
-		{ "*  *  *", 13 }
-	};
-	const int VISIBLE = 18, x1 = 26, width = 64, top = 6;
-	const int barX = 92, barY = 6, barH = VISIBLE;
-	// Thêm VISIBLE dòng trống ở đầu -> chữ bắt đầu chạy lên từ đáy khung
-	const int total = (int)lines.size() + VISIBLE;
-	const int maxFirst = total - VISIBLE;
-
-	clearscreen();
-	showcursor(false);
-	drawframe(23, 4, 72, 22, COLOR_FRAME);
-	neontitle(56, 2, "CREDITS");
-	setcolor(COLOR_DIM);
-	gotoXY(30, 27);
-	cout << "Lan chuot / mui ten: cuon   |   ESC, Enter, click phai: quay lai";
-
-	int first = 0, frame = 0, pauseUntil = 0;
-	bool redraw = true;
-	while (1) {
-		if (redraw) {
-			for (int v = 0; v < VISIBLE; v++) {
-				int idx = first + v - VISIBLE;   // Âm = dòng trống đệm ở đầu
-				string text = (idx >= 0 && idx < (int)lines.size()) ? lines[idx].text : "";
-				int pad = (width - (int)text.size()) / 2;   // Căn giữa
-				setcolor(idx >= 0 && idx < (int)lines.size() ? lines[idx].color : COLOR_TEXT);
-				gotoXY(x1, top + v);
-				cout << string(pad, ' ') << padright(text, width - pad);
-			}
-			drawscrollbar(barX, barY, barH, total, VISIBLE, first);
-			redraw = false;
-		}
-
-		int key = pollinput();
-		if (key == 27 || key == _keyenter) {
-			playsfx(SFX_SELECT);
-			return;
-		}
-		int old = first;
-		if (key == _keyup || key == CMD_WHEELUP) first--;
-		if (key == _keydown || key == CMD_WHEELDOWN) first++;
-		if (key == CMD_CLICK && _mouseX == barX) {
-			if (_mouseY == barY) first--;
-			else if (_mouseY == barY + barH - 1) first++;
-		}
-		if (first != old) pauseUntil = frame + 60;   // Người chơi tự cuộn -> dừng tự chạy 3 giây (60 x 50ms)
-
-		// Tự cuộn 1 dòng mỗi 8 khung hình (0,4 giây), tới cuối thì dừng
-		if (frame >= pauseUntil && frame % 8 == 0) first++;
-		first = max(0, min(maxFirst, first));
-		if (first != old) redraw = true;
-
-		neontick();
-		Sleep(50);
-		frame++;
-	}
-}
-
-/**
- * @brief Xử lý kết quả sau mỗi nước đi.
- * - winner == 2: chưa kết thúc -> đổi lượt.
- * - Còn lại: in thông báo thắng/hòa bên dưới bàn cờ (thắng thì có hiệu ứng nhấp nháy).
- * @return int: chính giá trị winner
- */
 int finish(int winner) {
-	if (winner == 2) {
-		_turn = !_turn;
-		return winner;
-	}
-	gotoXY(0, _a[boardsize - 1][boardsize - 1].y + 2);
-	switch (winner) {
-	case 1:
-		setcolor(12);
-		cout << "Nguoi choi 1 da thang va nguoi choi 2 da thua";
-		playsfx(SFX_WIN);
-		wineffect(winner);
-		break;
-	case -1:
-		setcolor(10);
-		cout << "Nguoi choi 2 da thang va nguoi choi 1 da thua";
-		playsfx(_botlevel > 0 ? SFX_LOSE : SFX_WIN);   // [MỚI] Chơi với máy mà máy (O) thắng -> nhạc thua
-		wineffect(winner);
-		break;
-	case 0:
-		setcolor(14);
-		cout << "Hai nguoi choi hoa nhau!";
-		playsfx(SFX_DRAW);
-		break;
-	}
-	setcolor(7);
-	drawbanner(winner);   // [MỚI] Bảng kết quả kiểu neon
-	return winner;
+    if (winner == 2) {
+        _turn = !_turn;
+        ResetTurnTimer();
+        return winner;
+    }
+    _winner = winner;
+    RecordMatchResult(winner, _botDiff);
+    PlaySfxWin();
+    wineffect(winner);
+    return winner;
 }
 
-/**
- * @brief [MỚI] Bảng kết quả kiểu neon ở góc dưới bảng thông tin (cột 88..118, dòng 21..25).
- * - Chơi với máy: thắng -> "NHIEM VU HOAN THANH", thua -> "THAT BAI".
- * - Chơi 2 người: "X CHIEN THANG" / "O CHIEN THANG". Hòa: "HOA CO".
- */
-void drawbanner(int result) {
-	string title, sub;
-	int color;
-	bool bot = (_botlevel > 0);
-	if (result == 0) { title = "HOA CO"; sub = "Ngang tai ngang suc!"; color = 14; }
-	else if (bot && result == 1) { title = "NHIEM VU HOAN THANH"; sub = "Ban da ha guc may!"; color = 10; }
-	else if (bot) { title = "THAT BAI"; sub = "May da thang lan nay"; color = 12; }
-	else { title = string(result == 1 ? "X" : "O") + " CHIEN THANG"; sub = "Tran dau tuyet voi!"; color = result == 1 ? 12 : 10; }
-
-	const int x = 88, y = 21, w = 31;
-	drawframe(x, y, w, 5, color);
-	setcolor(color);
-	gotoXY(x + 1, y + 1); cout << padright("", w - 2);
-	gotoXY(x + 1 + (w - 2 - (int)title.size()) / 2, y + 1); cout << title;
-	setcolor(COLOR_TEXT);
-	gotoXY(x + 1, y + 2); cout << padright("", w - 2);
-	gotoXY(x + 1 + (w - 2 - (int)sub.size()) / 2, y + 2); cout << sub;
-	setcolor(COLOR_DIM);
-	gotoXY(x + 1, y + 3); cout << padright("", w - 2);
-	gotoXY(x + 5, y + 3); cout << "*  *  *  *  *  *  *  *";
-	setcolor(COLOR_TEXT);
+// =====================================================================
+// HỘP THOẠI (kính, hiện ra có nảy)
+// =====================================================================
+static void DimScreen(float a = 0.32f) {
+    DrawRectangle(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, Fade(Color{ 6, 6, 18, 255 }, a));
 }
 
-/**
- * @brief Hỏi người chơi có muốn chơi ván mới không.
- * @return int: 'Y' để chơi tiếp, phím khác để dừng
- */
+// Tấm kính hộp thoại: phóng nhẹ khi mới hiện. Trả về độ hiện (0..1) cho nội dung
+static float DialogPanel(Rectangle panel, double t0) {
+    float s = UIPopScale(t0);
+    float a = fminf((float)((GetTime() - t0) / 0.18), 1.0f);
+    GlassPanel(UIScaleRect(panel, s), 30.0f, GLASS_CLEAR, a);
+    return a;
+}
+
+bool confirmdialog(const char* vi, const char* en) {
+    gTurnPause = true;
+    bool mouseReady = false;
+    int option = 2; // 1: Có, 2: Không (mặc định an toàn)
+    bool result = false;
+    double t0 = GetTime();
+    while (!WindowShouldClose()) {
+        if (!mouseReady && !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) mouseReady = true;
+        Vector2 mouse = GetGameMousePosition();
+
+        Rectangle panel = { 290, 170, 380, 200 };
+        Rectangle btnYes = { 318, 284, 154, 54 };
+        Rectangle btnNo  = { 488, 284, 154, 54 };
+        if (CheckCollisionPointRec(mouse, btnYes)) option = 1;
+        if (CheckCollisionPointRec(mouse, btnNo)) option = 2;
+
+        GameBeginDrawing();
+        drawboard(boardsize);
+        DimScreen();
+        float a = DialogPanel(panel, t0);
+        UIText(Loc(vi, en), 480, 208, 17, Fade(WHITE, a), 1, 340);
+        UIText(Loc("Đối thủ sẽ được tính thắng ván này", "Your opponent will win this game"), 480, 242, 11, Fade(UI_TEXT2, a), 1, 340);
+        GlassButton(btnYes, Loc("Đầu hàng", "Resign"), 15, option == 1, GLASS_DANGER);
+        GlassButton(btnNo, Loc("Chơi tiếp", "Keep playing"), 15, option == 2, GLASS_CLEAR);
+        GlassSelection(0xD1A10u, option == 1 ? btnYes : btnNo, 27.0f);
+        GameEndDrawing();
+
+        if (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A)) option = 1;
+        if (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D)) option = 2;
+        if (IsKeyPressed(KEY_Y)) { result = true; break; }
+        if (IsKeyPressed(KEY_N) || IsKeyPressed(KEY_ESCAPE)) { result = false; break; }
+        if (IsKeyPressed(KEY_ENTER)) { result = (option == 1); break; }
+        if (mouseReady && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            if (CheckCollisionPointRec(mouse, btnYes)) { result = true; break; }
+            if (CheckCollisionPointRec(mouse, btnNo)) { result = false; break; }
+        }
+    }
+    PlaySfxClick();
+    gTurnPause = false;
+    return result;
+}
+
 int askcontinue() {
-	gotoXY(0, _a[boardsize - 1][boardsize - 1].y + 3);
-	cout << "Choi van moi? Y hoac click trai = Co | N hoac click phai = Khong: ";
-	while (1) {
-		int key = readkey();
-		if (key == CMD_CLICK || key == 'Y') return 'Y';   // Click trái hoặc Y = chơi tiếp
-		if (key == 'N' || key == 27) return 'N';          // N, ESC hoặc click phải = dừng
-		// [MỚI] Phím khác (kể cả lăn chuột) thì bỏ qua, tránh lỡ tay thoát ván
-	}
+    bool mouseReady = false;
+    int option = 0; // 0: Có, 1: Không, 2: Xem lại
+    double t0 = GetTime();
+    while (!WindowShouldClose()) {
+        if (!mouseReady && !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) mouseReady = true;
+        Vector2 mouse = GetGameMousePosition();
+
+        Rectangle panel     = { 270, 150, 420, 300 };
+        Rectangle btnYes    = { 300, 290, 172, 54 };
+        Rectangle btnNo     = { 488, 290, 172, 54 };
+        Rectangle btnReplay = { 300, 360, 360, 54 };
+        bool hYes = CheckCollisionPointRec(mouse, btnYes);
+        bool hNo = CheckCollisionPointRec(mouse, btnNo);
+        bool hReplay = CheckCollisionPointRec(mouse, btnReplay);
+        if (hYes) option = 0;
+        if (hNo) option = 1;
+        if (hReplay) option = 2;
+
+        GameBeginDrawing();
+        drawboard(boardsize);
+        DimScreen();
+        float a = DialogPanel(panel, t0);
+
+        const char* winTitle;
+        Color winColor;
+        if (_winner == 1) { winTitle = Loc("Người chơi 1 thắng!", "Player 1 wins!"); winColor = UI_PINK; }
+        else if (_winner == -1) {
+            winTitle = (_botDiff >= 0) ? Loc("Máy (Bot) thắng!", "The bot wins!") : Loc("Người chơi 2 thắng!", "Player 2 wins!");
+            winColor = UI_CYAN;
+        }
+        else { winTitle = Loc("Hai bên hòa nhau", "It's a draw"); winColor = WHITE; }
+
+        // Quân cờ của bên thắng ở đầu hộp thoại
+        if (_winner == 1 || _winner == -1) DrawStone({ 456, 168, 48, 48 }, _winner, a);
+        UIText(winTitle, 480, 222, 22, Fade(winColor, a), 1, 380);
+        UIText(Loc("Chơi tiếp ván mới?", "Play another game?"), 480, 258, 13, Fade(UI_TEXT2, a), 1, 380);
+
+        GlassButton(btnYes, Loc("Chơi tiếp  [Y]", "Play  [Y]"), 15, hYes, GLASS_ACCENT);
+        GlassButton(btnNo, Loc("Về menu  [N]", "Menu  [N]"), 15, hNo, GLASS_CLEAR);
+        GlassButton(btnReplay, Loc("Xem lại trận đấu  [R]", "Watch replay  [R]"), 15, hReplay, GLASS_CLEAR);
+        GlassSelection(0xA5C0u, option == 0 ? btnYes : (option == 1 ? btnNo : btnReplay), 27.0f);
+        GameEndDrawing();
+
+        if (IsKeyPressed(KEY_Y)) return 'Y';
+        if (IsKeyPressed(KEY_N) || IsKeyPressed(KEY_ESCAPE)) return 'N';
+        if (IsKeyPressed(KEY_R)) return 'R';
+        if (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A)) option = (option == 1) ? 0 : option;
+        if (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D)) option = (option == 0) ? 1 : option;
+        if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) option = 2;
+        if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) option = (option == 2) ? 0 : option;
+        if (IsKeyPressed(KEY_ENTER)) return option == 0 ? 'Y' : (option == 1 ? 'N' : 'R');
+
+        if (mouseReady && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            if (hYes) return 'Y';
+            if (hNo) return 'N';
+            if (hReplay) return 'R';
+        }
+    }
+    return 'N';
+}
+
+int pausescreen() {
+    gTurnPause = true;
+    int option = 1;
+    double t0 = GetTime();
+    while (!WindowShouldClose()) {
+        Vector2 mouse = GetGameMousePosition();
+        Rectangle panel       = { 300, 140, 360, 270 };
+        Rectangle btnContinue = { 335, 222, 290, 56 };
+        Rectangle btnExit     = { 335, 292, 290, 56 };
+        if (CheckCollisionPointRec(mouse, btnContinue)) option = 1;
+        if (CheckCollisionPointRec(mouse, btnExit)) option = 2;
+
+        GameBeginDrawing();
+        drawboard(boardsize);
+        DimScreen();
+        float a = DialogPanel(panel, t0);
+        UIText(Loc("Tạm dừng", "Paused"), 480, 170, 24, Fade(WHITE, a), 1);
+        GlassButton(btnContinue, Loc("Tiếp tục", "Continue"), 16, option == 1, GLASS_ACCENT);
+        GlassButton(btnExit, Loc("Thoát ván", "Quit game"), 16, option == 2, GLASS_CLEAR);
+        GlassSelection(0xA0E5u, option == 1 ? btnContinue : btnExit, 28.0f);
+        UIText(Loc("ESC để chơi tiếp", "ESC to resume"), 480, 368, 11, Fade(UI_TEXT2, a), 1);
+        GameEndDrawing();
+
+        if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) option = 1;
+        if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) option = 2;
+        if (IsKeyPressed(KEY_ENTER)) { PlaySfxClick(); gTurnPause = false; return option; }
+        if (IsKeyPressed(KEY_ESCAPE)) { PlaySfxClick(); gTurnPause = false; return 1; }
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            if (CheckCollisionPointRec(mouse, btnContinue)) { PlaySfxClick(); gTurnPause = false; return 1; }
+            if (CheckCollisionPointRec(mouse, btnExit)) { PlaySfxClick(); gTurnPause = false; return 2; }
+        }
+    }
+    gTurnPause = false;
+    return 1;
+}
+
+void exitconfirmscreen() {
+    gTurnPause = true;
+    int option = 1;
+    double t0 = GetTime();
+    while (!WindowShouldClose()) {
+        Vector2 mouse = GetGameMousePosition();
+        Rectangle panel       = { 290, 130, 380, 290 };
+        Rectangle btnSave     = { 325, 250, 310, 56 };
+        Rectangle btnDontSave = { 325, 320, 310, 56 };
+        if (CheckCollisionPointRec(mouse, btnSave)) option = 1;
+        if (CheckCollisionPointRec(mouse, btnDontSave)) option = 2;
+
+        GameBeginDrawing();
+        drawboard(boardsize);
+        DimScreen();
+        float a = DialogPanel(panel, t0);
+        UIText(Loc("Lưu ván đấu?", "Save this game?"), 480, 162, 22, Fade(WHITE, a), 1);
+        UIText(Loc("Ván đang chơi sẽ mất nếu không lưu", "Unsaved progress will be lost"), 480, 204, 12, Fade(UI_TEXT2, a), 1, 340);
+        GlassButton(btnSave, Loc("Lưu ván đấu", "Save game"), 16, option == 1, GLASS_ACCENT);
+        GlassButton(btnDontSave, Loc("Không lưu", "Don't save"), 16, option == 2, GLASS_CLEAR);
+        GlassSelection(0xE817u, option == 1 ? btnSave : btnDontSave, 28.0f);
+        GameEndDrawing();
+
+        if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) option = 1;
+        if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) option = 2;
+        if (IsKeyPressed(KEY_ESCAPE)) { PlaySfxClick(); gTurnPause = false; return; }
+
+        bool doSave = false, doExit = false;
+        if (IsKeyPressed(KEY_ENTER)) {
+            PlaySfxClick();
+            if (option == 1) doSave = true; else doExit = true;
+        }
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            if (CheckCollisionPointRec(mouse, btnSave)) { PlaySfxClick(); doSave = true; }
+            if (CheckCollisionPointRec(mouse, btnDontSave)) { PlaySfxClick(); doExit = true; }
+        }
+        if (doSave) {
+            bool saved = OpenSaveGameDialog();
+            gTurnPause = false;
+            if (saved) return;
+            gTurnPause = true;
+            t0 = GetTime();
+            continue;
+        }
+        if (doExit) { gTurnPause = false; return; }
+    }
+    gTurnPause = false;
+}
+
+// =====================================================================
+// BIỂU TƯỢNG VẼ BẰNG HÌNH HỌC (không dùng ảnh)
+// =====================================================================
+static void DrawIcon(int kind, Vector2 c, float s, Color col) {
+    switch (kind) {
+    case 1: { // Tải game: tài liệu + mũi tên xuống
+        DrawLineEx({ c.x, c.y - s * 0.55f }, { c.x, c.y + s * 0.25f }, s * 0.14f, col);
+        DrawTriangle({ c.x - s * 0.32f, c.y }, { c.x, c.y + s * 0.38f }, { c.x + s * 0.32f, c.y }, col);
+        DrawLineEx({ c.x - s * 0.5f, c.y + s * 0.55f }, { c.x + s * 0.5f, c.y + s * 0.55f }, s * 0.12f, col);
+        break;
+    }
+    case 2: { // Cài đặt: bánh răng
+        for (int k = 0; k < 8; k++) {
+            float ang = k * PI / 4.0f;
+            Vector2 p = { c.x + cosf(ang) * s * 0.48f, c.y + sinf(ang) * s * 0.48f };
+            DrawCircleV(p, s * 0.12f, col);
+        }
+        DrawRing(c, s * 0.16f, s * 0.42f, 0, 360, 32, col);
+        break;
+    }
+    case 3: { // Âm nhạc: nốt nhạc
+        DrawCircleV({ c.x - s * 0.18f, c.y + s * 0.36f }, s * 0.2f, col);
+        DrawLineEx({ c.x, c.y + s * 0.36f }, { c.x, c.y - s * 0.55f }, s * 0.11f, col);
+        DrawLineEx({ c.x, c.y - s * 0.52f }, { c.x + s * 0.38f, c.y - s * 0.32f }, s * 0.14f, col);
+        break;
+    }
+    case 4: { // Thống kê: cột
+        float bw = s * 0.22f;
+        float hs[3] = { 0.45f, 0.8f, 1.1f };
+        for (int k = 0; k < 3; k++) {
+            Rectangle b = { c.x - s * 0.5f + k * (bw + s * 0.17f), c.y + s * 0.55f - s * hs[k], bw, s * hs[k] };
+            GlassFill(b, bw * 0.4f, col);
+        }
+        break;
+    }
+    case 5: { // Thông tin: chữ i trong vòng tròn
+        DrawRing(c, s * 0.46f, s * 0.56f, 0, 360, 40, col);
+        DrawCircleV({ c.x, c.y - s * 0.24f }, s * 0.08f, col);
+        DrawLineEx({ c.x, c.y - s * 0.06f }, { c.x, c.y + s * 0.3f }, s * 0.12f, col);
+        break;
+    }
+    case 6: { // Thoát: nút nguồn
+        DrawRing(c, s * 0.38f, s * 0.5f, 210, 510, 40, col);
+        DrawLineEx({ c.x, c.y - s * 0.6f }, { c.x, c.y - s * 0.05f }, s * 0.12f, col);
+        break;
+    }
+    }
+}
+
+// =====================================================================
+// MENU CHÍNH: nút lớn "Chơi mới" + lưới 6 ô
+// =====================================================================
+static const int TOTAL_MAIN_OPTIONS = 7;
+static int gMenuOption = 0;
+
+Rectangle GetMainButtonRect(int index) {
+    if (index == 0) return { 330.0f, 150.0f, 300.0f, 64.0f };
+    int k = index - 1;
+    const float w = 196.0f, h = 92.0f, gap = 16.0f;
+    float startX = ((float)SCREEN_WIDTH - (3 * w + 2 * gap)) / 2.0f;
+    return { startX + (k % 3) * (w + gap), 238.0f + (k / 3) * (h + gap), w, h };
+}
+
+void drawmainscreen() {
+    DrawBackgroundCover(texMainBackground);
+
+    const char* title = "Caro";
+    UIText(title, 480, 30, 46, WHITE, 1);
+    const char* sub = Loc("Cờ caro · Liquid Glass", "Gomoku · Liquid Glass");
+    int sw = MeasureText(sub, 11);
+    GlassPanel({ (SCREEN_WIDTH - sw) / 2.0f - 16.0f, 100.0f, (float)sw + 32.0f, 28.0f }, 14.0f, GLASS_CLEAR);
+    UIText(sub, 480, 108, 11, WHITE, 1);
+
+    const char* labelsVI[TOTAL_MAIN_OPTIONS] = { "Chơi mới", "Tải game", "Cài đặt", "Âm nhạc", "Thống kê", "Thông tin", "Thoát" };
+    const char* labelsEN[TOTAL_MAIN_OPTIONS] = { "New Game", "Load Game", "Settings", "Music", "Statistics", "Credits", "Exit" };
+
+    Vector2 mouse = GetGameMousePosition();
+    for (int i = 0; i < TOTAL_MAIN_OPTIONS; i++) {
+        Rectangle r = GetMainButtonRect(i);
+        bool hovered = CheckCollisionPointRec(mouse, r);
+        const char* label = (_lang == LANG_VI) ? labelsVI[i] : labelsEN[i];
+        if (i == 0) {
+            GlassButton(r, label, 20, hovered, GLASS_ACCENT);
+            continue;
+        }
+        // Ô kính lớn: biểu tượng + chữ, phóng nhẹ khi rê chuột
+        bool down = hovered && IsMouseButtonDown(MOUSE_BUTTON_LEFT);
+        float s = GlassSpring(GlassRectId(r, 77), hovered ? (down ? 0.96f : 1.05f) : 1.0f);
+        Rectangle q = UIScaleRect(r, s);
+        GlassPanel(q, 26.0f, hovered ? GLASS_LIGHT : GLASS_CLEAR);
+        Color ic = (i == 6) ? Color{ 255, 130, 120, 255 } : WHITE;
+        DrawIcon(i, { q.x + q.width * 0.5f, q.y + 34.0f * s }, 26.0f * s, ic);
+        UIText(label, q.x + q.width * 0.5f, q.y + 60.0f * s, 14, ic, 1, q.width - 20);
+    }
+    GlassSelection(0x3E7Au, GetMainButtonRect(gMenuOption), gMenuOption == 0 ? 32.0f : 26.0f);
+    const char* hint = Loc("Phím mũi tên để chọn · Enter để mở", "Arrow keys to move · Enter to open");
+    float hw = (float)MeasureText(hint, 11);
+    GlassPanel({ 480.0f - hw * 0.5f - 18.0f, 462.0f, hw + 36.0f, 28.0f }, 14.0f, GLASS_CLEAR);
+    UIText(hint, 480, 470, 11, WHITE, 1);
+}
+
+void mainscreen() {
+    int option = 0;
+    while (!WindowShouldClose()) {
+        if (IsMusicPlayerOpen()) {
+            HandleMusicPlayerInput();
+            GameBeginDrawing();
+            drawmainscreen();
+            DrawMusicPlayer();
+            GameEndDrawing();
+            if (IsKeyPressed(KEY_ESCAPE)) CloseMusicPlayer();
+            continue;
+        }
+
+        Vector2 mouse = GetGameMousePosition();
+        for (int i = 0; i < TOTAL_MAIN_OPTIONS; i++) {
+            if (CheckCollisionPointRec(mouse, GetMainButtonRect(i))) option = i;
+        }
+        gMenuOption = option;
+
+        GameBeginDrawing();
+        drawmainscreen();
+        GameEndDrawing();
+
+        // Điều hướng: hàng trên là "Chơi mới", lưới 3x2 bên dưới
+        if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) {
+            if (option == 0) option = 5;
+            else if (option <= 3) option = 0;
+            else option -= 3;
+        }
+        if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) {
+            if (option == 0) option = 2;
+            else if (option <= 3) option += 3;
+            else option = 0;
+        }
+        if (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A)) option = (option == 0) ? TOTAL_MAIN_OPTIONS - 1 : option - 1;
+        if (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D)) option = (option == TOTAL_MAIN_OPTIONS - 1) ? 0 : option + 1;
+        gMenuOption = option;
+
+        if (IsKeyPressed(KEY_ENTER) || (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, GetMainButtonRect(option)))) {
+            PlaySfxClick();
+            if (option != 3 && option != 6) StartScreenFade();
+            switch (option) {
+            case 0: newgamescreen(); break;
+            case 1: loadgamescreen(); break;
+            case 2: settingscreen(); break;
+            case 3: OpenMusicPlayer(); break;
+            case 4: statsscreen(); break;
+            case 5: creditscreen(); break;
+            case 6: SaveSettings(); return;
+            }
+            if (option != 3) StartScreenFade();
+        }
+    }
+}
+
+// Thẻ lựa chọn lớn (chế độ chơi, độ khó)
+static void ChoiceCard(Rectangle r, bool hovered, bool selected, GlassTone tone) {
+    bool down = hovered && IsMouseButtonDown(MOUSE_BUTTON_LEFT);
+    float s = GlassSpring(GlassRectId(r, 78), hovered ? (down ? 0.97f : 1.04f) : 1.0f);
+    GlassPanel(UIScaleRect(r, s), 30.0f, selected ? tone : GLASS_CLEAR);
+}
+
+static void BackButton(Rectangle r, bool hovered) {
+    GlassButton(r, Loc("Quay lại", "Back"), 15, hovered, GLASS_CLEAR);
+}
+
+void newgamescreen() {
+    int option = 0;
+    bool mouseReady = false;
+    while (!WindowShouldClose()) {
+        if (!mouseReady && !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) mouseReady = true;
+        Vector2 mouse = GetGameMousePosition();
+        Rectangle cards[2] = { { 160, 116, 300, 270 }, { 500, 116, 300, 270 } };
+        Rectangle btnBack = { 390, 420, 180, 52 };
+        for (int i = 0; i < 2; i++) if (CheckCollisionPointRec(mouse, cards[i])) option = i;
+        bool hBack = CheckCollisionPointRec(mouse, btnBack);
+
+        GameBeginDrawing();
+        DrawBackgroundCover(texMainBackground);
+        UIText(Loc("Chọn chế độ chơi", "Choose a mode"), 480, 40, 28, WHITE, 1);
+
+        const char* names[2] = { Loc("Chơi với bạn", "Play with a friend"), Loc("Chơi với máy", "Play with the bot") };
+        const char* desc1[2] = { Loc("Hai người chơi", "Two players"), Loc("Ba mức độ khó", "Three difficulty levels") };
+        const char* desc2[2] = { Loc("trên cùng một máy", "on one computer"), Loc("Dễ · Trung bình · Khó", "Easy · Medium · Hard") };
+        for (int i = 0; i < 2; i++) {
+            Rectangle r = cards[i];
+            bool h = CheckCollisionPointRec(mouse, r);
+            ChoiceCard(r, h, option == i, GLASS_DARK);
+            float cx = r.x + r.width * 0.5f;
+            // Hình minh họa: hai quân X và O / quân X và chip "CPU"
+            DrawStone({ cx - 74, r.y + 34, 64, 64 }, 1);
+            if (i == 0) {
+                DrawStone({ cx + 10, r.y + 34, 64, 64 }, -1);
+            } else {
+                Rectangle chip = { cx + 14, r.y + 46, 60, 40 };
+                GlassFill(chip, 12.0f, Color{ 100, 210, 255, 60 });
+                GlassStroke(chip, 12.0f, 2.0f, UI_CYAN);
+                UIText("CPU", chip.x + chip.width * 0.5f, chip.y + 13, 13, UI_CYAN, 1);
+            }
+            UIText(names[i], cx, r.y + 128, 20, WHITE, 1, r.width - 30);
+            UIText(desc1[i], cx, r.y + 176, 13, Color{ 255, 255, 255, 225 }, 1, r.width - 30);
+            UIText(desc2[i], cx, r.y + 200, 13, Color{ 255, 255, 255, 225 }, 1, r.width - 30);
+        }
+        GlassSelection(0x4E61u, cards[option], 30.0f);
+        BackButton(btnBack, hBack);
+        GameEndDrawing();
+
+        if (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A) || IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) option = 0;
+        if (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D) || IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) option = 1;
+        if (IsKeyPressed(KEY_ESCAPE)) { PlaySfxClick(); return; }
+
+        bool go = IsKeyPressed(KEY_ENTER);
+        if (mouseReady && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            if (hBack) { PlaySfxClick(); return; }
+            for (int i = 0; i < 2; i++) if (CheckCollisionPointRec(mouse, cards[i])) { option = i; go = true; }
+        }
+        if (go) {
+            PlaySfxClick();
+            if (option == 0) {
+                if (characterselectscreen(false) == 1) { PvP(); return; }
+                mouseReady = false;
+            } else {
+                PvBscreen();
+                return;
+            }
+        }
+    }
+}
+
+void PvBscreen() {
+    int option = (_botDiff >= 0 && _botDiff <= 2) ? _botDiff : 1;
+    bool mouseReady = false;
+    while (!WindowShouldClose()) {
+        if (!mouseReady && !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) mouseReady = true;
+        Vector2 mouse = GetGameMousePosition();
+        Rectangle cards[3] = { { 100, 116, 240, 270 }, { 360, 116, 240, 270 }, { 620, 116, 240, 270 } };
+        Rectangle btnBack = { 390, 420, 180, 52 };
+        for (int i = 0; i < 3; i++) if (CheckCollisionPointRec(mouse, cards[i])) option = i;
+        bool hBack = CheckCollisionPointRec(mouse, btnBack);
+
+        GameBeginDrawing();
+        DrawBackgroundCover(texMainBackground);
+        UIText(Loc("Độ khó của máy", "Bot difficulty"), 480, 40, 28, WHITE, 1);
+
+        const char* names[3] = { Loc("Dễ", "Easy"), Loc("Trung bình", "Medium"), Loc("Khó", "Hard") };
+        const char* d1[3] = { Loc("Đi khá ngẫu nhiên", "Plays loosely"), Loc("Biết chặn và tấn công", "Blocks and attacks"), Loc("Tính trước nhiều nước", "Thinks many moves ahead") };
+        const char* d2[3] = { Loc("hợp để làm quen", "good for learning"), Loc("đối thủ vừa sức", "a fair opponent"), Loc("rất khó thắng", "very hard to beat") };
+        Color dotCol[3] = { UI_GREEN, UI_ORANGE, UI_RED };
+        for (int i = 0; i < 3; i++) {
+            Rectangle r = cards[i];
+            bool h = CheckCollisionPointRec(mouse, r);
+            ChoiceCard(r, h, option == i, GLASS_DARK);
+            float cx = r.x + r.width * 0.5f;
+            for (int k = 0; k < 3; k++) {
+                Vector2 p = { cx - 30.0f + k * 30.0f, r.y + 62.0f };
+                if (k <= i) {
+                    DrawCircleV(p, 15.0f, Fade(dotCol[i], 0.25f));
+                    DrawCircleV(p, 10.0f, dotCol[i]);
+                } else {
+                    DrawRing(p, 8.5f, 10.0f, 0, 360, 32, Color{ 255, 255, 255, 90 });
+                }
+            }
+            UIText(names[i], cx, r.y + 112, 22, WHITE, 1, r.width - 24);
+            UIText(d1[i], cx, r.y + 170, 13, Color{ 255, 255, 255, 225 }, 1, r.width - 24);
+            UIText(d2[i], cx, r.y + 194, 13, Color{ 255, 255, 255, 225 }, 1, r.width - 24);
+        }
+        GlassSelection(0x9B0Du, cards[option], 30.0f);
+        BackButton(btnBack, hBack);
+        GameEndDrawing();
+
+        if (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A) || IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) option = (option == 0) ? 2 : option - 1;
+        if (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D) || IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) option = (option == 2) ? 0 : option + 1;
+        if (IsKeyPressed(KEY_ESCAPE)) { PlaySfxClick(); return; }
+
+        bool go = IsKeyPressed(KEY_ENTER);
+        if (mouseReady && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            if (hBack) { PlaySfxClick(); return; }
+            for (int i = 0; i < 3; i++) if (CheckCollisionPointRec(mouse, cards[i])) { option = i; go = true; }
+        }
+        if (go) {
+            PlaySfxClick();
+            _botDiff = option;
+            if (characterselectscreen(true) == 1) { PvB(option); return; }
+            mouseReady = false;
+        }
+    }
+}
+
+void loadgamescreen() {
+    OpenLoadGameScreen();
+}
+
+// =====================================================================
+// THÔNG TIN (nội dung dài -> có thanh cuộn)
+// =====================================================================
+void creditscreen() {
+    struct Line { const char* vi; const char* en; int size; Color col; float gap; };
+    const Line lines[] = {
+        { "Đồ án: Caro (Gomoku)", "Project: Caro (Gomoku)", 18, WHITE, 34 },
+        { "Môn học: Fundamentals of Programming", "Course: Fundamentals of Programming", 13, UI_TEXT2, 28 },
+        { "Ngôn ngữ: C++20 / Visual Studio", "Language: C++20 / Visual Studio", 13, UI_TEXT2, 28 },
+        { "Đồ họa: Raylib 6.0 + shader kính lỏng", "Graphics: Raylib 6.0 + liquid glass shader", 13, UI_TEXT2, 40 },
+        { "Tính năng", "Features", 16, UI_CYAN, 32 },
+        { "•  Chơi 2 người hoặc đấu máy (3 mức độ)", "•  Two players or versus the bot (3 levels)", 13, WHITE, 28 },
+        { "•  Bot suy nghĩ ở luồng riêng, không giật hình", "•  Bot thinks on its own thread, no stutter", 13, WHITE, 28 },
+        { "•  Chọn nhân vật, nhạc nền", "•  Character select, background music", 13, WHITE, 28 },
+        { "•  Lưu / tải ván, xem lại trận đấu", "•  Save / load games, match replay", 13, WHITE, 28 },
+        { "•  Đi lại, đi tới, giới hạn thời gian lượt", "•  Undo, redo, turn timer", 13, WHITE, 28 },
+        { "•  Thống kê thắng / thua theo chế độ", "•  Win / loss statistics per mode", 13, WHITE, 40 },
+        { "Giao diện", "Interface", 16, UI_CYAN, 32 },
+        { "•  Kính lỏng: làm mờ, khúc xạ ở mép, viền sáng", "•  Liquid glass: blur, edge refraction, rim light", 13, WHITE, 28 },
+        { "•  Chuyển động lò xo khi rê chuột và bấm", "•  Spring animation on hover and press", 13, WHITE, 28 },
+        { "•  Font chữ: Segoe UI (Windows)", "•  Font: Segoe UI (Windows)", 13, WHITE, 28 },
+        { "•  Ảnh nền và nhân vật: chủ đề học đường", "•  Backgrounds and characters: school theme", 13, WHITE, 28 },
+    };
+    const int N = (int)(sizeof(lines) / sizeof(lines[0]));
+    float contentH = 16.0f;
+    for (int i = 0; i < N; i++) contentH += lines[i].gap;
+
+    bool mouseReady = false;
+    double t0 = GetTime();
+    while (!WindowShouldClose()) {
+        if (!mouseReady && !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) mouseReady = true;
+        Vector2 mouse = GetGameMousePosition();
+        Rectangle panel = { 190, 24, 580, 492 };
+        Rectangle view = { 214, 86, 532, 326 };
+        Rectangle btnBack = { 390, 438, 180, 52 };
+        bool hBack = CheckCollisionPointRec(mouse, btnBack);
+
+        GameBeginDrawing();
+        DrawBackgroundCover(texMainBackground);
+        GlassPanel(UIScaleRect(panel, UIPopScale(t0)), 32.0f, GLASS_CLEAR);
+        UIText(Loc("Thông tin", "Credits"), 480, 40, 26, WHITE, 1);
+        GlassPanel(view, 22.0f, GLASS_DARK);
+
+        float off = GlassScrollBegin(0xC4ED175u, view, contentH);
+        float y = view.y + 16.0f - off;
+        for (int i = 0; i < N; i++) {
+            UIText(Loc(lines[i].vi, lines[i].en), view.x + 24, y, lines[i].size, lines[i].col, 0, view.width - 60);
+            y += lines[i].gap;
+        }
+        GlassScrollEnd(0xC4ED175u, view, contentH);
+
+        BackButton(btnBack, hBack);
+        GameEndDrawing();
+
+        if (IsKeyPressed(KEY_ESCAPE)) { PlaySfxClick(); return; }
+        if (IsKeyPressed(KEY_DOWN)) GlassScrollTo(0xC4ED175u, 1e6f);
+        if (IsKeyPressed(KEY_UP)) GlassScrollTo(0xC4ED175u, 0.0f);
+        if (mouseReady && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && hBack) { PlaySfxClick(); return; }
+    }
+}
+
+// =====================================================================
+// CÀI ĐẶT: hàng kính + công tắc kiểu iOS
+// =====================================================================
+void settingscreen() {
+    bool mouseReady = false;
+    int option = 0;
+    double t0 = GetTime();
+    while (!WindowShouldClose()) {
+        if (!mouseReady && !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) mouseReady = true;
+        Vector2 mouse = GetGameMousePosition();
+
+        Rectangle panel = { 220, 24, 520, 492 };
+        Rectangle rows[4];
+        for (int i = 0; i < 4; i++) rows[i] = { 252, 96.0f + i * 76.0f, 456, 64 };
+        Rectangle btnBack = { 390, 436, 180, 52 };
+        bool hRow[4];
+        for (int i = 0; i < 4; i++) {
+            hRow[i] = CheckCollisionPointRec(mouse, rows[i]);
+            if (hRow[i]) option = i;
+        }
+        bool hBack = CheckCollisionPointRec(mouse, btnBack);
+        if (hBack) option = 4;
+
+        GameBeginDrawing();
+        DrawBackgroundCover(texMainBackground);
+        GlassPanel(UIScaleRect(panel, UIPopScale(t0)), 32.0f, GLASS_CLEAR);
+        UIText(Loc("Cài đặt", "Settings"), 480, 40, 26, WHITE, 1);
+
+        const char* names[4] = { Loc("Ngôn ngữ", "Language"), Loc("Âm thanh", "Sound"),
+                                 Loc("Luật chặn 2 đầu", "Block both ends rule"), Loc("Toàn màn hình", "Fullscreen") };
+        const char* subs[4] = { Loc("Tiếng Việt hoặc tiếng Anh", "Vietnamese or English"), Loc("Nhạc và hiệu ứng âm thanh", "Music and sound effects"),
+                                Loc("5 quân bị chặn 2 đầu không tính thắng", "Five blocked at both ends doesn't win"), Loc("Không viền, phủ kín màn hình", "Borderless, fills the screen") };
+        bool vals[4] = { _lang == LANG_EN, _sound, _block2ends, _fullscreen };
+        for (int i = 0; i < 4; i++) {
+            Rectangle r = rows[i];
+            GlassPanel(r, 22.0f, hRow[i] ? GLASS_LIGHT : GLASS_DARK);
+            UIText(names[i], r.x + 22, r.y + 12, 15, WHITE, 0, 270);
+            UIText(subs[i], r.x + 22, r.y + 38, 10, UI_TEXT2, 0, 290);
+            if (i == 0) {
+                // Nút phân đoạn VI | EN với khối chọn trượt
+                Rectangle seg = { r.x + r.width - 136, r.y + 15, 118, 34 };
+                GlassFill(seg, 17.0f, Color{ 255, 255, 255, 36 });
+                float k = GlassSpring(0x5E6Au, vals[0] ? 1.0f : 0.0f, 300.0f, 26.0f);
+                Rectangle knob = { seg.x + 3 + k * 56.0f, seg.y + 3, 56, 28 };
+                GlassFill(knob, 14.0f, Color{ 255, 255, 255, 230 });
+                UIText("VI", seg.x + 31, seg.y + 11, 12, vals[0] ? WHITE : UI_BLUE, 1);
+                UIText("EN", seg.x + 87, seg.y + 11, 12, vals[0] ? UI_BLUE : WHITE, 1);
+            } else {
+                UISwitch({ r.x + r.width - 82, r.y + 16, 62, 32 }, vals[i], 0x5A170u + i);
+            }
+        }
+        GlassSelection(0x5E77u, option < 4 ? rows[option] : btnBack, option < 4 ? 22.0f : 26.0f);
+        BackButton(btnBack, hBack);
+        GameEndDrawing();
+
+        if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) option = (option == 0) ? 4 : option - 1;
+        if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) option = (option == 4) ? 0 : option + 1;
+        if (IsKeyPressed(KEY_ESCAPE)) { PlaySfxClick(); SaveSettings(); return; }
+
+        int act = -1;
+        if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE)) act = option;
+        if (mouseReady && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            for (int i = 0; i < 4; i++) if (hRow[i]) act = i;
+            if (hBack) act = 4;
+        }
+        if (act >= 0) {
+            PlaySfxClick();
+            switch (act) {
+            case 0: ToggleLanguage(); break;
+            case 1: _sound = !_sound; break;
+            case 2: _block2ends = !_block2ends; break;
+            case 3: ToggleGameFullscreen(); break;
+            case 4: SaveSettings(); return;
+            }
+            SaveSettings();
+        }
+    }
+}
+
+// =====================================================================
+// THỐNG KÊ: bảng kính + danh sách nhân vật có thanh cuộn
+// =====================================================================
+void statsscreen() {
+    bool mouseReady = false;
+    double t0 = GetTime();
+    while (!WindowShouldClose()) {
+        if (!mouseReady && !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) mouseReady = true;
+        Vector2 mouse = GetGameMousePosition();
+
+        Rectangle panel = { 120, 16, 720, 508 };
+        Rectangle table = { 150, 78, 660, 200 };
+        Rectangle view = { 150, 318, 660, 112 };
+        Rectangle btnReset = { 250, 448, 220, 52 };
+        Rectangle btnBack = { 490, 448, 220, 52 };
+        bool hReset = CheckCollisionPointRec(mouse, btnReset);
+        bool hBack = CheckCollisionPointRec(mouse, btnBack);
+
+        GameBeginDrawing();
+        DrawBackgroundCover(texMainBackground);
+        GlassPanel(UIScaleRect(panel, UIPopScale(t0)), 32.0f, GLASS_CLEAR);
+        UIText(Loc("Thống kê", "Statistics"), 480, 30, 26, WHITE, 1);
+
+        GlassPanel(table, 22.0f, GLASS_DARK);
+        const float colX[5] = { 176, 410, 490, 570, 650 };
+        float y = 94;
+        UIText(Loc("Chế độ", "Mode"), colX[0], y, 11, UI_TEXT2);
+        UIText(Loc("Thắng", "Win"), colX[1], y, 11, UI_TEXT2, 1);
+        UIText(Loc("Thua", "Loss"), colX[2], y, 11, UI_TEXT2, 1);
+        UIText(Loc("Hòa", "Draw"), colX[3], y, 11, UI_TEXT2, 1);
+        UIText(Loc("Tỉ lệ thắng", "Win rate"), colX[4] + 66, y, 11, UI_TEXT2, 1);
+        DrawLineEx({ 170, y + 24 }, { 790, y + 24 }, 1.0f, Color{ 255, 255, 255, 40 });
+
+        auto row = [&](const char* name, int w, int l, int d, float yy) {
+            int total = w + l + d;
+            UIText(name, colX[0], yy, 14, WHITE, 0, 230);
+            UIText(TextFormat("%d", w), colX[1], yy, 14, UI_GREEN, 1);
+            UIText(TextFormat("%d", l), colX[2], yy, 14, Color{ 255, 120, 110, 255 }, 1);
+            UIText(TextFormat("%d", d), colX[3], yy, 14, UI_TEXT2, 1);
+            float rate = total > 0 ? (float)w / (float)total : 0.0f;
+            Rectangle bar = { colX[4] - 10, yy + 8, 100, 8 };
+            // nhãn % đặt ngay sau thanh, vẫn nằm trong bảng
+            GlassFill(bar, 4.0f, Color{ 255, 255, 255, 36 });
+            if (rate > 0.0f) GlassFill({ bar.x, bar.y, bar.width * rate, bar.height }, 4.0f, UI_GREEN);
+            UIText(total > 0 ? TextFormat("%d%%", w * 100 / total) : "-", bar.x + bar.width + 26, yy, 12, WHITE, 1);
+        };
+        row(Loc("Máy · Dễ", "Bot · Easy"), gStats.pvb[0][0], gStats.pvb[0][1], gStats.pvb[0][2], 130);
+        row(Loc("Máy · Trung bình", "Bot · Medium"), gStats.pvb[1][0], gStats.pvb[1][1], gStats.pvb[1][2], 166);
+        row(Loc("Máy · Khó", "Bot · Hard"), gStats.pvb[2][0], gStats.pvb[2][1], gStats.pvb[2][2], 202);
+        row(Loc("2 người (X thắng)", "PvP (X wins)"), gStats.pvp[0], gStats.pvp[1], gStats.pvp[2], 238);
+
+        UIText(Loc("Thắng theo nhân vật", "Wins by character"), 160, 292, 13, UI_CYAN);
+        GlassPanel(view, 22.0f, GLASS_DARK);
+        int best = 0;
+        for (int i = 1; i < TOTAL_CHARS; i++) if (gStats.charWins[i] > gStats.charWins[best]) best = i;
+        const float rowH = 52.0f;
+        float contentH = 8.0f + ((TOTAL_CHARS + 1) / 2) * rowH;
+        float off = GlassScrollBegin(0x57A75u, view, contentH);
+        for (int i = 0; i < TOTAL_CHARS; i++) {
+            float cx = view.x + 14 + (i % 2) * 318.0f;
+            float cy = view.y + 8 + (i / 2) * rowH - off;
+            Rectangle chip = { cx, cy, 304, rowH - 8 };
+            bool top = gStats.charWins[i] > 0 && i == best;
+            GlassFill(chip, 14.0f, top ? Color{ 255, 214, 10, 50 } : Color{ 255, 255, 255, 22 });
+            DrawImageRounded(texCharAvas[i], { chip.x + 6, chip.y + 5, 34, 34 }, 10.0f);
+            UIText(GetCharName(i), chip.x + 52, chip.y + 12, 13, WHITE, 0, 170);
+            UIText(TextFormat(Loc("%d thắng", "%d wins"), gStats.charWins[i]), chip.x + chip.width - 16, chip.y + 12, 13, top ? UI_YELLOW : UI_TEXT2, 2);
+        }
+        GlassScrollEnd(0x57A75u, view, contentH);
+
+        GlassButton(btnReset, Loc("Xóa thống kê", "Reset stats"), 15, hReset, hReset ? GLASS_DANGER : GLASS_CLEAR,
+                    hReset ? WHITE : Color{ 255, 130, 120, 255 });
+        BackButton(btnBack, hBack);
+        GameEndDrawing();
+
+        if (IsKeyPressed(KEY_ESCAPE)) { PlaySfxClick(); return; }
+        if (mouseReady && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            if (hBack) { PlaySfxClick(); return; }
+            if (hReset) {
+                PlaySfxClick();
+                // Bấm 2 lần trong 3 giây mới xóa, tránh xóa nhầm
+                static double armedUntil = 0.0;
+                if (GetTime() < armedUntil) {
+                    ResetStats();
+                    SaveStats();
+                    armedUntil = 0.0;
+                    ShowToast(Loc("Đã xóa thống kê", "Statistics cleared"));
+                } else {
+                    armedUntil = GetTime() + 3.0;
+                    ShowToast(Loc("Bấm lần nữa để xác nhận xóa", "Click again to confirm"));
+                }
+            }
+        }
+    }
 }
