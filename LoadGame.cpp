@@ -1,4 +1,4 @@
-﻿#include "LoadGame.h"
+#include "LoadGame.h"
 #include "Model.h"
 #include "View.h"
 #include "Control.h"
@@ -31,7 +31,7 @@ void OpenLoadGameScreen() {
 
     string searchQuery = "";
     bool searchActive = false;
-    int selectedIdx = -1;
+    string selectedPath;
     int currentPage = 0;
     const int ITEMS_PER_PAGE = 5;
     int cursorBlink = 0;
@@ -85,7 +85,7 @@ void OpenLoadGameScreen() {
         if (currentPage >= totalPages) currentPage = totalPages - 1;
         if (currentPage < 0) currentPage = 0;
 
-        if (selectedIdx >= totalItems) selectedIdx = -1;
+        if (!selectedPath.empty() && find(filteredFiles.begin(), filteredFiles.end(), selectedPath) == filteredFiles.end()) selectedPath.clear();
 
         // BẮT ĐẦU VẼ GIAO DIỆN LOAD GAME
         GameBeginDrawing();
@@ -156,7 +156,7 @@ void OpenLoadGameScreen() {
                 int rowOffset = i - startIdx;
                 Rectangle row = { 245, (float)(145 + rowOffset * 48), 465, 40 };
                 bool hRow = CheckCollisionPointRec(mouse, row);
-                bool isSelected = (selectedIdx == i);
+                bool isSelected = (selectedPath == filteredFiles[i]);
 
                 Color rowCol = isSelected ? Color{ 220, 110, 45, 255 } : (hRow ? Color{ 80, 52, 40, 255 } : Color{ 50, 32, 25, 255 });
                 DrawRectangleRounded(row, 0.15f, 4, rowCol);
@@ -192,7 +192,7 @@ void OpenLoadGameScreen() {
         Rectangle btnDelete = { 405, 438, 140, 44 };
         Rectangle btnBack   = { 555, 438, 165, 44 };
 
-        bool canLoad = (selectedIdx >= 0 && selectedIdx < totalItems);
+        bool canLoad = !selectedPath.empty();
         bool hLoad   = canLoad && CheckCollisionPointRec(mouse, btnLoad);
         bool hDelete = canLoad && CheckCollisionPointRec(mouse, btnDelete);
         bool hBack   = CheckCollisionPointRec(mouse, btnBack);
@@ -223,7 +223,7 @@ void OpenLoadGameScreen() {
             while (key > 0) {
                 if (((key >= 'a' && key <= 'z') || (key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9') || key == '_' || key == '-') && searchQuery.length() < 20) {
                     searchQuery += (char)key;
-                    selectedIdx = -1;
+                    selectedPath.clear();
                     currentPage = 0;
                 }
                 key = GetCharPressed();
@@ -231,7 +231,7 @@ void OpenLoadGameScreen() {
             if (IsKeyPressed(KEY_BACKSPACE)) {
                 if (!searchQuery.empty()) {
                     searchQuery.pop_back();
-                    selectedIdx = -1;
+                    selectedPath.clear();
                     currentPage = 0;
                 }
             }
@@ -255,7 +255,7 @@ void OpenLoadGameScreen() {
             if (hClear) {
                 PlaySfxClick();
                 searchQuery = "";
-                selectedIdx = -1;
+                selectedPath.clear();
                 currentPage = 0;
             }
 
@@ -269,7 +269,7 @@ void OpenLoadGameScreen() {
                 Rectangle row = { 245, (float)(145 + rowOffset * 48), 465, 40 };
                 if (CheckCollisionPointRec(mouse, row)) {
                     PlaySfxClick();
-                    selectedIdx = i;
+                    selectedPath = filteredFiles[i];
                 }
             }
 
@@ -280,19 +280,19 @@ void OpenLoadGameScreen() {
                 if (currentPage > 0 && CheckCollisionPointRec(mouse, btnPrevPage)) {
                     PlaySfxClick();
                     currentPage--;
-                    selectedIdx = -1;
+                    selectedPath.clear();
                 }
                 if (currentPage < totalPages - 1 && CheckCollisionPointRec(mouse, btnNextPage)) {
                     PlaySfxClick();
                     currentPage++;
-                    selectedIdx = -1;
+                    selectedPath.clear();
                 }
             }
 
             // Bấm TẢI VÁN CHƠI
             if (hLoad && canLoad) {
                 PlaySfxClick();
-                string chosenFile = filteredFiles[selectedIdx];
+                string chosenFile = selectedPath;
                 if (loadGameData(chosenFile)) {
                     // Mở lại đúng chế độ đã lưu (đấu Bot hoặc 2 người)
                     if (_botDiff >= 0) PvB(_botDiff, true);
@@ -310,10 +310,10 @@ void OpenLoadGameScreen() {
             // Bấm XÓA FILE
             if (hDelete && canLoad) {
                 PlaySfxClick();
-                string chosenFile = filteredFiles[selectedIdx];
+                string chosenFile = selectedPath;
                 if (remove(chosenFile.c_str()) == 0) ShowToast(Loc("Đã xóa file", "File deleted"));
                 else { PlaySfxError(); ShowToast(Loc("Không xóa được file", "Could not delete file")); }
-                selectedIdx = -1;
+                selectedPath.clear();
                 refreshFiles();
             }
 

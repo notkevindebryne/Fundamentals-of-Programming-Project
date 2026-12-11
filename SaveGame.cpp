@@ -104,31 +104,23 @@ bool OpenSaveGameDialog() {
             }
         }
 
-        // Phím Enter để lưu
-        if (IsKeyPressed(KEY_ENTER) && canSave) {
-            PlaySfxClick();
-            if (saveGameData(fileName + ".txt")) {
-                savedSuccess = true;
-            }
-        }
-
         // Phím Escape để hủy
         if (IsKeyPressed(KEY_ESCAPE)) {
             PlaySfxClick();
             return false;
         }
 
-        // Click chuột
-        if (mouseReady && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-            if (hSave && canSave) {
-                PlaySfxClick();
-                if (saveGameData(fileName + ".txt")) {
-                    savedSuccess = true;
-                }
-            }
-            if (hCancel) {
-                PlaySfxClick();
-                return false;
+        bool click = mouseReady && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+        if (click && hCancel) {
+            PlaySfxClick();
+            return false;
+        }
+        if (!fileName.empty() && (IsKeyPressed(KEY_ENTER) || (click && hSave))) {
+            PlaySfxClick();
+            savedSuccess = saveGameData(fileName + ".txt");
+            if (!savedSuccess) {
+                PlaySfxError();
+                ShowToast(Loc("Không ghi được tệp lưu", "Could not write the save file"));
             }
         }
     }

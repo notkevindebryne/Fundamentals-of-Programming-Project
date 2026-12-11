@@ -20,7 +20,7 @@ static void OnStonePlaced(int r, int c, bool isX) {
 }
 
 static void AutoSave() {
-    if (_winner == 2 && !_moveHistory.empty()) {
+    if (_winner == 2) {
         if (!saveGameData("autosave.txt")) TraceLog(LOG_WARNING, "Tu luu that bai");
     }
 }
@@ -133,10 +133,9 @@ static void RunMatch(bool botMode, bool resume) {
         if (InputPressed(KEY_ESCAPE)) {
             int choice = pausescreen();
             mouseReady = false;
-            if (choice == 2) {
+            if (choice == 2 && exitconfirmscreen()) {
                 BotCancel();
                 gBotThinking = false;
-                exitconfirmscreen();
                 remove(SAVE_DIR "/autosave.txt"); // thoát có chủ đích (đã được hỏi lưu)
                 exitgame();
                 return;
@@ -226,8 +225,9 @@ static void RunMatch(bool botMode, bool resume) {
                 // Giữ tối thiểu 0.35s để nước Bot không "giật" ngay lập tức
                 if (GetTime() - botStartTime >= 0.35 && BotPoll(r, c)) {
                     gBotThinking = false;
-                    if (r < 0 || c < 0 || _a[r][c].c != 0) {
+                    if (r < 0 || r >= boardsize || c < 0 || c >= boardsize || _a[r][c].c != 0) {
                         // Dự phòng: chọn ô trống đầu tiên
+                        r = -1;
                         for (int i = 0; i < boardsize && r < 0; i++)
                             for (int j = 0; j < boardsize; j++)
                                 if (_a[i][j].c == 0) { r = i; c = j; break; }

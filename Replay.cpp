@@ -1,5 +1,6 @@
 ﻿#include "Replay.h"
 #include "View.h"
+#include "Model.h"
 #include "MusicPlayer.h"
 #include "SoundEffect.h"
 #include <cmath>
@@ -12,13 +13,34 @@ static int FitReplayFontSize(const char* text, int maxSize, int minSize, int max
     return fontSize;
 }
 
+static void DrawReplayPortrait(Texture2D texture, Rectangle frame, Color border) {
+    if (texture.id == 0) return;
+    DrawRectangleRec(frame, BLACK);
+    const float scale = fminf(frame.width / texture.width, frame.height / texture.height);
+    Rectangle art = { frame.x, frame.y, texture.width * scale, texture.height * scale };
+    art.x += (frame.width - art.width) / 2;
+    art.y += (frame.height - art.height) / 2;
+    DrawTexturePro(texture, { 0, 0, (float)texture.width, (float)texture.height }, art, {}, 0, WHITE);
+    DrawRectangleLinesEx(frame, 2, border);
+}
+
 void RunReplayMatch(const vector<CellPos>& historyMoves, int winner, const vector<CellPos>& winLine, int p1Char, int p2Char) {
     int totalMoves = (int)historyMoves.size();
+    const MatchStart& start = GetMatchStart();
     int currentStep = 0; // Bắt đầu xem từ đầu ván đấu
-    bool autoPlay = true; // Mặc định tự động phát các nước đi
+    bool autoPlay = totalMoves > 0;
     float playTimer = 0.0f;
-    float stepInterval = 0.8f; // 0.8s mỗi nước đi ở tốc độ x1
     int speedMode = 1; // 1: x1, 2: x2
+    auto togglePlayback = [&]() {
+        if (totalMoves == 0) return;
+        if (currentStep == totalMoves) {
+            currentStep = 0;
+            autoPlay = true;
+        } else {
+            autoPlay = !autoPlay;
+        }
+        playTimer = 0;
+    };
 
     bool mouseReady = false;
 
@@ -35,23 +57,20 @@ void RunReplayMatch(const vector<CellPos>& historyMoves, int winner, const vecto
         // Tự động phát nước đi
         if (autoPlay) {
             playTimer += dt;
-            float currentInterval = (speedMode == 2) ? 0.35f : 0.8f;
+            float currentInterval = (speedMode == 2) ? 0.4f : 0.8f;
             if (playTimer >= currentInterval) {
                 playTimer = 0.0f;
                 if (currentStep < totalMoves) {
                     currentStep++;
                     PlaySfxPlace();
                 }
-                else {
-                    autoPlay = false; // Đã chạy đến hết ván
-                }
+                if (currentStep == totalMoves) autoPlay = false;
             }
         }
 
         // Phím tắt điều khiển
         if (IsKeyPressed(KEY_SPACE)) {
-            autoPlay = !autoPlay;
-            playTimer = 0.0f;
+            togglePlayback();
         }
         if (IsKeyPressed(KEY_LEFT)) {
             autoPlay = false;
@@ -77,73 +96,62 @@ void RunReplayMatch(const vector<CellPos>& historyMoves, int winner, const vecto
         int tempBoard[MAX_BOARD][MAX_BOARD];
         for (int r = 0; r < boardsize; r++) {
             for (int c = 0; c < boardsize; c++) {
-                tempBoard[r][c] = 0;
+                tempBoard[r][c] = start.board[r][c];
             }
         }
         for (int i = 0; i < currentStep; i++) {
             int r = historyMoves[i].r;
             int c = historyMoves[i].c;
             if (r >= 0 && r < boardsize && c >= 0 && c < boardsize) {
-                tempBoard[r][c] = (i % 2 == 0) ? 1 : -1;
+                tempBoard[r][c] = StoneForMove(i);
             }
         }
 
-        int lastR = (currentStep > 0) ? historyMoves[currentStep - 1].r : -1;
-        int lastC = (currentStep > 0) ? historyMoves[currentStep - 1].c : -1;
+        const CellPos lastMove = currentStep > 0 ? historyMoves[currentStep - 1] : start.lastMove;
+        int lastR = lastMove.r;
+        int lastC = lastMove.c;
+        const bool xNext = StoneForMove(currentStep) == 1;
 
         // BẮT ĐẦU VẼ GIAO DIỆN REPLAY
         GameBeginDrawing();
-        ClearBackground(Color{ 245, 238, 220, 255 });
-
-        // Nền game
-        if (texBackground.id > 0) {
-            float scale = (float)SCREEN_WIDTH / (float)texBackground.width;
-            if ((float)SCREEN_HEIGHT / (float)texBackground.height > scale) {
-                scale = (float)SCREEN_HEIGHT / (float)texBackground.height;
-            }
-            float srcW = (float)SCREEN_WIDTH / scale;
-            float srcH = (float)SCREEN_HEIGHT / scale;
-            Rectangle sourceBg = { ((float)texBackground.width - srcW) / 2.0f, ((float)texBackground.height - srcH) / 2.0f, srcW, srcH };
-            Rectangle destBg = { 0.0f, 0.0f, (float)SCREEN_WIDTH, (float)SCREEN_HEIGHT };
-            DrawTexturePro(texBackground, sourceBg, destBg, { 0.0f, 0.0f }, 0.0f, WHITE);
-        }
+        DrawBackgroundCover(texBackground);
 
         // Header trên cùng: TIÊU ĐỀ REPLAY VÀ THÔNG TIN BƯỚC ĐI
-        Rectangle headerBox = { 240, 10, 480, 40 };
+        Rectangle headerBox = { 240, 4, 480, 44 };
         DrawRectangleRounded(headerBox, 0.25f, 4, Color{ 35, 22, 16, 240 });
         DrawRectangleRoundedLinesEx(headerBox, 0.25f, 4, 1.5f, GOLD);
 
-        string titleStr = "XEM LẠI TRẬN ĐẤU (REPLAY)";
-        DrawText(titleStr.c_str(), 240 + (480 - MeasureText(titleStr.c_str(), 14)) / 2, 16, 14, GOLD);
+        const char* title = Loc("XEM LẠI TRẬN ĐẤU", "MATCH REPLAY");
+        const int titleSize = 11;
+        DrawText(title, 240 + (480 - MeasureText(title, titleSize)) / 2, 14, titleSize, GOLD);
 
-        char stepText[64];
+        char stepText[128];
         if (currentStep == 0) {
-            sprintf(stepText, "%s - %s: %d", Loc("Bắt đầu ván cờ", "Match start"), Loc("Tổng số nước", "Total moves"), totalMoves);
+            const char* startLabel = start.hasSnapshot ? Loc("Thế cờ đã lưu", "Saved position")
+                                                       : Loc("Bắt đầu ván cờ", "Match start");
+            sprintf(stepText, "%s - %s: %d", startLabel, Loc("Tổng số nước", "Total moves"), totalMoves);
         }
         else if (currentStep == totalMoves) {
             sprintf(stepText, "%s %d / %d (%s)", Loc("Nước", "Move"), currentStep, totalMoves, Loc("Nước cờ kết thúc", "Final move"));
         }
         else {
-            const char* turnWho = (currentStep % 2 == 0) ? GetCharName(p1Char) : GetCharName(p2Char);
+            const char* turnWho = xNext ? GetCharName(p1Char) : GetCharName(p2Char);
             sprintf(stepText, "%s %d / %d | %s: %s", Loc("Nước", "Move"), currentStep, totalMoves, Loc("Lượt kế", "Next"), turnWho);
         }
-        int stepFontSize = FitReplayFontSize(stepText, 12, 8, 460);
+        int stepFontSize = FitReplayFontSize(stepText, 10, 8, 456);
         DrawText(stepText, 240 + (480 - MeasureText(stepText, stepFontSize)) / 2, 33, stepFontSize, RAYWHITE);
 
         // Hồ sơ Player 1 (Bên trái)
         Rectangle p1Card = { 25, 60, 215, 330 };
-        bool isP1Active = (currentStep < totalMoves && currentStep % 2 == 0);
+        bool isP1Active = currentStep < totalMoves && xNext;
         DrawRectangleRounded(p1Card, 0.08f, 6, isP1Active ? Color{ 58, 30, 22, 255 } : Color{ 40, 28, 22, 230 });
         DrawRectangleRoundedLinesEx(p1Card, 0.08f, 6, isP1Active ? 2.5f : 1.5f, isP1Active ? GOLD : Color{ 140, 100, 75, 255 });
         const char* p1Header = Loc("NGƯỜI CHƠI 1 (X)", "PLAYER 1 (X)");
         int p1HeaderSize = FitReplayFontSize(p1Header, 10, 8, (int)p1Card.width - 16);
         DrawText(p1Header, (int)p1Card.x + ((int)p1Card.width - MeasureText(p1Header, p1HeaderSize)) / 2, (int)p1Card.y + 12, p1HeaderSize, GOLD);
-        if (p1Char >= 0 && p1Char < TOTAL_CHARS && texChars[p1Char].id > 0) {
-            Rectangle p1Ava = { p1Card.x + 35, p1Card.y + 35, 145, 185 };
-            DrawRectangleRec(p1Ava, BLACK);
-            DrawTexturePro(texChars[p1Char], { 0.0f, 0.0f, (float)texChars[p1Char].width, (float)texChars[p1Char].height }, p1Ava, { 0.0f, 0.0f }, 0.0f, WHITE);
-            DrawRectangleLinesEx(p1Ava, 2.0f, isP1Active ? GOLD : Color{ 140, 100, 75, 255 });
-        }
+        if (p1Char >= 0 && p1Char < TOTAL_CHARS)
+            DrawReplayPortrait(texChars[p1Char], { p1Card.x + 20, p1Card.y + 35, 175, 175 },
+                               isP1Active ? GOLD : Color{ 140, 100, 75, 255 });
         const char* p1Name = GetCharName(p1Char);
         int p1NameSize = FitReplayFontSize(p1Name, 16, 9, (int)p1Card.width - 20);
         DrawText(p1Name, (int)p1Card.x + ((int)p1Card.width - MeasureText(p1Name, p1NameSize)) / 2, (int)p1Card.y + 230 + (16 - p1NameSize) / 2, p1NameSize, WHITE);
@@ -151,25 +159,23 @@ void RunReplayMatch(const vector<CellPos>& historyMoves, int winner, const vecto
         const char* p1Title = GetCharTitle(p1Char);
         int p1TitleSize = FitReplayFontSize(p1Title, 13, 8, (int)p1Card.width - 20);
         DrawText(p1Title, (int)p1Card.x + ((int)p1Card.width - MeasureText(p1Title, p1TitleSize)) / 2, (int)p1Card.y + 252 + (13 - p1TitleSize) / 2, p1TitleSize, Color{ 220, 190, 150, 255 });
-        if (winner == 1) {
+        const char* victoryLabel = Loc("CHIẾN THẮNG", "VICTORIOUS");
+        if (winner == 1 && currentStep == totalMoves) {
             DrawRectangleRounded({ p1Card.x + 30, p1Card.y + 280, 155, 30 }, 0.2f, 4, Color{ 180, 40, 30, 240 });
-            DrawText("VICTORIOUS", (int)p1Card.x + ((int)p1Card.width - MeasureText("VICTORIOUS", 14)) / 2, (int)p1Card.y + 288, 14, GOLD);
+            DrawText(victoryLabel, (int)p1Card.x + ((int)p1Card.width - MeasureText(victoryLabel, 13)) / 2, (int)p1Card.y + 288, 13, GOLD);
         }
 
         // Hồ sơ Player 2 (Bên phải)
         Rectangle p2Card = { SCREEN_WIDTH - 240, 60, 215, 330 };
-        bool isP2Active = (currentStep < totalMoves && currentStep % 2 == 1);
+        bool isP2Active = currentStep < totalMoves && !xNext;
         DrawRectangleRounded(p2Card, 0.08f, 6, isP2Active ? Color{ 58, 30, 22, 255 } : Color{ 40, 28, 22, 230 });
         DrawRectangleRoundedLinesEx(p2Card, 0.08f, 6, isP2Active ? 2.5f : 1.5f, isP2Active ? SKYBLUE : Color{ 140, 100, 75, 255 });
         const char* p2Header = (_botDiff >= 0) ? Loc("MÁY (BOT) (O)", "BOT (CPU) (O)") : Loc("NGƯỜI CHƠI 2 (O)", "PLAYER 2 (O)");
         int p2HeaderSize = FitReplayFontSize(p2Header, 10, 8, (int)p2Card.width - 16);
         DrawText(p2Header, (int)p2Card.x + ((int)p2Card.width - MeasureText(p2Header, p2HeaderSize)) / 2, (int)p2Card.y + 12, p2HeaderSize, SKYBLUE);
-        if (p2Char >= 0 && p2Char < TOTAL_CHARS && texChars[p2Char].id > 0) {
-            Rectangle p2Ava = { p2Card.x + 35, p2Card.y + 35, 145, 185 };
-            DrawRectangleRec(p2Ava, BLACK);
-            DrawTexturePro(texChars[p2Char], { 0.0f, 0.0f, (float)texChars[p2Char].width, (float)texChars[p2Char].height }, p2Ava, { 0.0f, 0.0f }, 0.0f, WHITE);
-            DrawRectangleLinesEx(p2Ava, 2.0f, isP2Active ? SKYBLUE : Color{ 140, 100, 75, 255 });
-        }
+        if (p2Char >= 0 && p2Char < TOTAL_CHARS)
+            DrawReplayPortrait(texChars[p2Char], { p2Card.x + 20, p2Card.y + 35, 175, 175 },
+                               isP2Active ? SKYBLUE : Color{ 140, 100, 75, 255 });
         const char* p2Name = GetCharName(p2Char);
         int p2NameSize = FitReplayFontSize(p2Name, 16, 9, (int)p2Card.width - 20);
         DrawText(p2Name, (int)p2Card.x + ((int)p2Card.width - MeasureText(p2Name, p2NameSize)) / 2, (int)p2Card.y + 230 + (16 - p2NameSize) / 2, p2NameSize, WHITE);
@@ -177,9 +183,9 @@ void RunReplayMatch(const vector<CellPos>& historyMoves, int winner, const vecto
         const char* p2Title = GetCharTitle(p2Char);
         int p2TitleSize = FitReplayFontSize(p2Title, 13, 8, (int)p2Card.width - 20);
         DrawText(p2Title, (int)p2Card.x + ((int)p2Card.width - MeasureText(p2Title, p2TitleSize)) / 2, (int)p2Card.y + 252 + (13 - p2TitleSize) / 2, p2TitleSize, Color{ 180, 210, 230, 255 });
-        if (winner == -1) {
+        if (winner == -1 && currentStep == totalMoves) {
             DrawRectangleRounded({ p2Card.x + 30, p2Card.y + 280, 155, 30 }, 0.2f, 4, Color{ 30, 80, 160, 240 });
-            DrawText("VICTORIOUS", (int)p2Card.x + ((int)p2Card.width - MeasureText("VICTORIOUS", 14)) / 2, (int)p2Card.y + 288, 14, WHITE);
+            DrawText(victoryLabel, (int)p2Card.x + ((int)p2Card.width - MeasureText(victoryLabel, 13)) / 2, (int)p2Card.y + 288, 13, WHITE);
         }
 
         // BÀN CỜ
@@ -243,15 +249,12 @@ void RunReplayMatch(const vector<CellPos>& historyMoves, int winner, const vecto
             Vector2 pStart = { (float)BOARD_OFFSET_X + firstCell.c * CELL_SIZE + CELL_SIZE * 0.5f, (float)BOARD_OFFSET_Y + firstCell.r * CELL_SIZE + CELL_SIZE * 0.5f };
             Vector2 pEnd   = { (float)BOARD_OFFSET_X + lastCell.c * CELL_SIZE + CELL_SIZE * 0.5f,   (float)BOARD_OFFSET_Y + lastCell.r * CELL_SIZE + CELL_SIZE * 0.5f };
 
-            // Tia phát sáng
-            DrawLineEx(pStart, pEnd, 7.0f, Fade(GOLD, 0.75f));
-            DrawLineEx(pStart, pEnd, 3.0f, WHITE);
-
             for (const auto& pos : winLine) {
                 float cx = (float)BOARD_OFFSET_X + pos.c * CELL_SIZE + CELL_SIZE * 0.5f;
                 float cy = (float)BOARD_OFFSET_Y + pos.r * CELL_SIZE + CELL_SIZE * 0.5f;
                 DrawCircleGradient(Vector2{ cx, cy }, (float)CELL_SIZE * 0.7f, Fade(GOLD, 0.6f), Fade(GOLD, 0.0f));
             }
+            DrawVictoryLine(pStart, pEnd);
         }
 
         // THANH ĐIỀU KHIỂN (CONTROL BAR) PHÍA DƯỚI BÀN CỜ
@@ -297,11 +300,11 @@ void RunReplayMatch(const vector<CellPos>& historyMoves, int winner, const vecto
 
         DrawBtn(btnFirst, hFirst, "|<", RAYWHITE);
         DrawBtn(btnPrev, hPrev, "<", RAYWHITE);
-        DrawBtn(btnPlay, hPlay, autoPlay ? "PAUSE" : "PLAY", autoPlay ? GOLD : GREEN);
+        DrawBtn(btnPlay, hPlay, autoPlay ? Loc("DỪNG", "PAUSE") : Loc("PHÁT", "PLAY"), autoPlay ? GOLD : GREEN);
         DrawBtn(btnNext, hNext, ">", RAYWHITE);
         DrawBtn(btnLast, hLast, ">|", RAYWHITE);
 
-        const char* speedLabel = (speedMode == 2) ? Loc("TỐC ĐỘ: 2X", "SP: 2X") : Loc("TỐC ĐỘ: 1X", "SP: 1X");
+        const char* speedLabel = speedMode == 2 ? "2X" : "1X";
         DrawBtn(btnSpeed, hSpeed, speedLabel, (speedMode == 2) ? GOLD : RAYWHITE);
         DrawBtn(btnExit, hExit, Loc("THOÁT XEM LẠI [ESC]", "EXIT REPLAY [ESC]"), Color{ 255, 180, 180, 255 });
 
@@ -321,8 +324,7 @@ void RunReplayMatch(const vector<CellPos>& historyMoves, int winner, const vecto
             }
             else if (hPlay) {
                 PlaySfxClick();
-                autoPlay = !autoPlay;
-                playTimer = 0.0f;
+                togglePlayback();
             }
             else if (hNext) {
                 PlaySfxClick();

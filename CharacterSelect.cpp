@@ -21,16 +21,21 @@ int characterselectscreen(bool isBotMode) {
         if (!mouseReady && !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
             mouseReady = true;
         }
+        const bool leftClick = mouseReady && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+        const bool rightClick = mouseReady && IsMouseButtonPressed(MOUSE_BUTTON_RIGHT);
 
         GameBeginDrawing();
         DrawBackgroundCover(texMainBackground);
 
         // 1. Tiêu đề chính căn giữa
-        const char* titleStr = Loc("-- CHỌN NHÂN VẬT --", "-- CHARACTER SELECT --");
-        DrawText(titleStr, (SCREEN_WIDTH - MeasureText(titleStr, 16)) / 2, 16, 16, GOLD);
+        Rectangle titleBox = { (SCREEN_WIDTH - 300) / 2.0f, 10, 300, 40 };
+        DrawRectangleRounded(titleBox, 0.18f, 4, Color{ 45, 28, 20, 255 });
+        DrawRectangleRoundedLinesEx(titleBox, 0.18f, 4, 1.5f, Color{ 211, 176, 131, 255 });
+        const char* titleStr = Loc("CHỌN NHÂN VẬT", "CHARACTER SELECT");
+        DrawText(titleStr, (SCREEN_WIDTH - MeasureText(titleStr, 16)) / 2, 23, 16, GOLD);
 
         // 2. Khung thiết lập THỜI GIAN LƯỢT ở giữa phía trên
-        Rectangle timeBox = { 360, 48, 240, 56 };
+        Rectangle timeBox = { 360, 62, 240, 56 };
         DrawRectangleRounded(timeBox, 0.15f, 4, Color{ 45, 28, 20, 240 });
         DrawRectangleRoundedLinesEx(timeBox, 0.15f, 4, 1.5f, Color{ 211, 176, 131, 255 });
         DrawText(Loc("THỜI GIAN LƯỢT", "TURN TIME"), (int)timeBox.x + (240 - MeasureText(Loc("THỜI GIAN LƯỢT", "TURN TIME"), 12)) / 2, (int)timeBox.y + 8, 12, Color{ 255, 185, 60, 255 });
@@ -50,8 +55,8 @@ int characterselectscreen(bool isBotMode) {
         DrawText(timeStr.c_str(), (int)timeBox.x + (240 - MeasureText(timeStr.c_str(), 15)) / 2, (int)timeBox.y + 28, 15, WHITE);
 
         // 3. Hai nút chọn phe đang chọn (1P hoặc 2P)
-        Rectangle btnPick1P = { 360, 112, 115, 34 };
-        Rectangle btnPick2P = { 485, 112, 115, 34 };
+        Rectangle btnPick1P = { 360, timeBox.y + timeBox.height + 8, 115, 34 };
+        Rectangle btnPick2P = { 485, btnPick1P.y, 115, 34 };
         bool hPick1P = CheckCollisionPointRec(mouse, btnPick1P);
         bool hPick2P = CheckCollisionPointRec(mouse, btnPick2P);
         auto drawPickerLabel = [](const char* text, Rectangle button, Color color) {
@@ -78,16 +83,17 @@ int characterselectscreen(bool isBotMode) {
         DrawRectangleRounded(p1Card, 0.08f, 6, Color{ 52, 28, 20, 255 });
         DrawRectangleRoundedLinesEx(p1Card, 0.08f, 6, (activePicker == 1) ? 2.5f : 1.5f, (activePicker == 1) ? GOLD : Color{ 140, 100, 75, 255 });
 
-        DrawText("1PLAYER SIDE [X]", (int)p1Card.x + (int)(p1Card.width - MeasureText("1PLAYER SIDE [X]", 10)) / 2, 62, 10, GOLD);
-        Rectangle p1Pic = { p1Card.x + 35, 84, 160, 148 };
+        const char* p1Title = Loc("NGƯỜI CHƠI 1 [X]", "PLAYER 1 [X]");
+        DrawText(p1Title, (int)p1Card.x + (int)(p1Card.width - MeasureText(p1Title, 10)) / 2, 62, 10, GOLD);
+        Rectangle p1Pic = { p1Card.x + 41, 84, 148, 148 };
         DrawRectangleRec(p1Pic, Color{ 25, 15, 12, 255 });
         if (texChars[_player1Char].id > 0) {
             DrawTexturePro(texChars[_player1Char], { 0.0f, 0.0f, (float)texChars[_player1Char].width, (float)texChars[_player1Char].height }, p1Pic, { 0.0f, 0.0f }, 0.0f, WHITE);
         }
         DrawRectangleLinesEx(p1Pic, 2.0f, (activePicker == 1) ? GOLD : Color{ 140, 100, 75, 255 });
 
-        DrawText(GetCharName(_player1Char), (int)p1Card.x + (int)(p1Card.width - MeasureText(GetCharName(_player1Char), 13)) / 2, 242, 13, Color{ 255, 185, 60, 255 });
-        DrawText(GetCharTitle(_player1Char), (int)p1Card.x + (int)(p1Card.width - MeasureText(GetCharTitle(_player1Char), 10)) / 2, 266, 10, Color{ 220, 195, 165, 255 });
+        DrawText(GetCharName(_player1Char), (int)p1Card.x + (int)(p1Card.width - MeasureText(GetCharName(_player1Char), 12)) / 2, 247, 12, Color{ 255, 185, 60, 255 });
+        DrawText(GetCharTitle(_player1Char), (int)p1Card.x + (int)(p1Card.width - MeasureText(GetCharTitle(_player1Char), 9)) / 2, 269, 9, Color{ 220, 195, 165, 255 });
 
         // 5. THẺ 2PLAYER / BOT SIDE (Bên phải) - Sử dụng ảnh charX.png lớn
         Rectangle p2Card = { SCREEN_WIDTH - 275, 52, 230, 240 };
@@ -95,23 +101,26 @@ int characterselectscreen(bool isBotMode) {
         DrawRectangleRounded(p2Card, 0.08f, 6, Color{ 30, 38, 52, 255 });
         DrawRectangleRoundedLinesEx(p2Card, 0.08f, 6, (activePicker == 2) ? 2.5f : 1.5f, (activePicker == 2) ? SKYBLUE : Color{ 140, 100, 75, 255 });
 
-        const char* p2Title = isBotMode ? "CPU / BOT SIDE [O]" : "2PLAYER SIDE [O]";
+        const char* p2Title = isBotMode ? Loc("MÁY (BOT) [O]", "BOT (CPU) [O]") : Loc("NGƯỜI CHƠI 2 [O]", "PLAYER 2 [O]");
         DrawText(p2Title, (int)p2Card.x + (int)(p2Card.width - MeasureText(p2Title, 10)) / 2, 62, 10, SKYBLUE);
-        Rectangle p2Pic = { p2Card.x + 35, 84, 160, 148 };
+        Rectangle p2Pic = { p2Card.x + 41, 84, 148, 148 };
         DrawRectangleRec(p2Pic, Color{ 15, 22, 32, 255 });
         if (texChars[_player2Char].id > 0) {
             DrawTexturePro(texChars[_player2Char], { 0.0f, 0.0f, (float)texChars[_player2Char].width, (float)texChars[_player2Char].height }, p2Pic, { 0.0f, 0.0f }, 0.0f, WHITE);
         }
         DrawRectangleLinesEx(p2Pic, 2.0f, (activePicker == 2) ? SKYBLUE : Color{ 140, 100, 75, 255 });
 
-        DrawText(GetCharName(_player2Char), (int)p2Card.x + (int)(p2Card.width - MeasureText(GetCharName(_player2Char), 13)) / 2, 242, 13, SKYBLUE);
-        DrawText(GetCharTitle(_player2Char), (int)p2Card.x + (int)(p2Card.width - MeasureText(GetCharTitle(_player2Char), 10)) / 2, 266, 10, Color{ 180, 215, 235, 255 });
+        DrawText(GetCharName(_player2Char), (int)p2Card.x + (int)(p2Card.width - MeasureText(GetCharName(_player2Char), 12)) / 2, 247, 12, SKYBLUE);
+        DrawText(GetCharTitle(_player2Char), (int)p2Card.x + (int)(p2Card.width - MeasureText(GetCharTitle(_player2Char), 9)) / 2, 269, 9, Color{ 180, 215, 235, 255 });
 
         // 6. DÒNG BANNER HƯỚNG DẪN THAO TÁC (Tách biệt hoàn toàn, không bị đè lên bất kỳ thành phần nào)
         Rectangle guideBar = { 210, 308, 540, 28 };
         DrawRectangleRounded(guideBar, 0.35f, 4, Color{ 35, 20, 15, 240 });
         DrawRectangleRoundedLinesEx(guideBar, 0.35f, 4, 1.2f, Color{ 160, 115, 85, 220 });
-        const char* guideTxt = Loc("CHUỘT TRÁI: Chọn 1P  |  CHUỘT PHẢI: Chọn 2P / Bot", "LEFT CLICK: Pick 1P  |  RIGHT CLICK: Pick 2P / Bot");
+        const char* secondSide = isBotMode ? "Bot" : "2P";
+        const char* guideTxt = TextFormat(Loc("CHUỘT TRÁI: %s  |  CHUỘT PHẢI: %s", "LEFT CLICK: %s  |  RIGHT CLICK: %s"),
+                                          activePicker == 1 ? "1P" : secondSide,
+                                          activePicker == 1 ? secondSide : "1P");
         DrawText(guideTxt, (int)guideBar.x + (540 - MeasureText(guideTxt, 9)) / 2, (int)guideBar.y + 9, 9, Color{ 250, 230, 200, 255 });
 
         // 7. KHAY 6 Ô AVATAR HÀNG NGANG BÊN DƯỚI - SỬ DỤNG texCharAvas[i]
@@ -188,7 +197,7 @@ int characterselectscreen(bool isBotMode) {
         }
 
         // Xử lý click đổi Time Limit & chọn nhân vật
-        if (mouseReady && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        if (leftClick) {
             if (hTPrev) {
                 PlaySfxClick();
                 timeIdx = (timeIdx == 0) ? (PRESET_COUNT - 1) : (timeIdx - 1);
@@ -209,8 +218,7 @@ int characterselectscreen(bool isBotMode) {
             }
             else if (hoveredChar >= 0) {
                 PlaySfxClick();
-                if (activePicker == 1) _player1Char = hoveredChar;
-                else _player2Char = hoveredChar;
+                (activePicker == 1 ? _player1Char : _player2Char) = hoveredChar;
             }
             else if (hFight) {
                 PlaySfxClick();
@@ -223,10 +231,17 @@ int characterselectscreen(bool isBotMode) {
             }
         }
 
-        // Click chuột phải chọn nhanh cho 2P
-        if (mouseReady && IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) && hoveredChar >= 0) {
+        // Chuột phải chọn cho phe còn lại.
+        if (rightClick && hoveredChar >= 0) {
             PlaySfxClick();
-            _player2Char = hoveredChar;
+            (activePicker == 1 ? _player2Char : _player1Char) = hoveredChar;
+        }
+
+        int direction = IsKeyPressed(KEY_RIGHT) - IsKeyPressed(KEY_LEFT);
+        if (direction != 0) {
+            int& selectedChar = (activePicker == 1) ? _player1Char : _player2Char;
+            selectedChar = (selectedChar + direction + TOTAL_CHARS) % TOTAL_CHARS;
+            PlaySfxClick();
         }
 
         if (IsKeyPressed(KEY_ENTER)) {

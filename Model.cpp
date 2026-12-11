@@ -1,4 +1,5 @@
 ﻿#include "Model.h"
+#include <filesystem>
 #include <sstream>
 
 bool _turn = true;
@@ -15,6 +16,15 @@ int _player1Char = 0;
 int _player2Char = 1;
 vector<CellPos> _moveHistory;
 vector<CellPos> _redoStack;
+static MatchStart matchStart;
+
+const MatchStart& GetMatchStart() {
+    return matchStart;
+}
+
+int StoneForMove(size_t index) {
+    return (matchStart.xTurn == (index % 2 == 0)) ? 1 : -1;
+}
 
 const char* CHAR_NAMES[TOTAL_CHARS] = {
     "KAITO", "LI MEI", "RYUHEI", "LYSANDRA", "RYUSEN", "KAGE"
@@ -29,6 +39,7 @@ bool _block2ends = true;
 int _botDiff = -1; // -1: Chế độ PvP, 0: Easy, 1: Medium, 2: Hard
 
 void resetdata() {
+    matchStart = {};
     for (int i = 0; i < MAX_BOARD; i++) {
         for (int j = 0; j < MAX_BOARD; j++) {
             _a[i][j].x = j;
@@ -121,8 +132,8 @@ static void refreshLastMove() {
         _lastCol = _moveHistory.back().c;
     }
     else {
-        _lastRow = -1;
-        _lastCol = -1;
+        _lastRow = matchStart.lastMove.r;
+        _lastCol = matchStart.lastMove.c;
     }
 }
 
@@ -140,8 +151,7 @@ bool undoMove(bool isBotMode) {
         _a[last.r][last.c].c = 0;
         _redoStack.push_back(last);
     }
-    // Lượt luôn suy ra từ số nước đã đi (X đi trước)
-    _turn = (_moveHistory.size() % 2 == 0);
+    _turn = StoneForMove(_moveHistory.size()) == 1;
 
     refreshLastMove();
     winCells.clear();
@@ -159,9 +169,9 @@ bool redoMove(bool isBotMode) {
         CellPos m = _redoStack.back();
         _redoStack.pop_back();
         if (_a[m.r][m.c].c != 0) { _redoStack.clear(); break; }
-        placeRaw(m.r, m.c, (_moveHistory.size() % 2 == 0) ? 1 : -1);
+        placeRaw(m.r, m.c, StoneForMove(_moveHistory.size()));
     }
-    _turn = (_moveHistory.size() % 2 == 0);
+    _turn = StoneForMove(_moveHistory.size()) == 1;
     winCells.clear();
     return true;
 }
@@ -181,7 +191,8 @@ bool saveGameData(const string& filename) {
         fullPath = string(SAVE_DIR) + "/" + filename;
     }
 
-    ofstream outFile(fullPath.c_str());
+    const string temporaryPath = fullPath + ".tmp";
+    ofstream outFile(temporaryPath.c_str());
     if (!outFile.is_open()) return false;
     outFile << "CARO2\n";
     outFile << "size " << boardsize << "\n";
@@ -189,36 +200,55 @@ bool saveGameData(const string& filename) {
     outFile << "chars " << _player1Char << " " << _player2Char << "\n";
     outFile << "time " << _turnTimeLimit << "\n";
     outFile << "block2 " << (_block2ends ? 1 : 0) << "\n";
+    if (matchStart.hasSnapshot) {
+        outFile << "base " << matchStart.xTurn << " " << matchStart.lastMove.r << " " << matchStart.lastMove.c;
+        for (const auto& row : matchStart.board)
+            for (int stone : row) outFile << " " << stone;
+        outFile << "\n";
+    }
     outFile << "moves " << _moveHistory.size();
     for (const CellPos& m : _moveHistory) outFile << " " << m.r << " " << m.c;
     outFile << "\n";
     outFile.close();
-    return true;
+    std::error_code error;
+    if (!outFile.fail()) {
+        std::filesystem::rename(temporaryPath, fullPath, error);
+        if (!error) return true;
+    }
+    std::filesystem::remove(temporaryPath, error);
+    return false;
 }
 
 static bool loadLegacy(ifstream& inFile) {
     // Định dạng cũ: lượt, (tùy chọn) nước cuối, rồi ma trận 12x12
-    resetdata();
-    inFile >> _turn;
-    int r = -1, c = -1;
-    streampos curPos = inFile.tellg();
-    inFile >> r >> c;
-    if (r >= -1 && r < boardsize && c >= -1 && c < boardsize) {
-        _lastRow = r;
-        _lastCol = c;
+    bool turn;
+    if (!(inFile >> turn)) return false;
+    vector<int> values;
+    int value;
+    while (inFile >> value) {
+        values.push_back(value);
+        if (values.size() > boardsize * boardsize + 2) return false;
     }
-    else {
-        inFile.clear();
-        inFile.seekg(curPos);
-        _lastRow = -1;
-        _lastCol = -1;
+    if (inFile.bad() || !inFile.eof()) return false;
+    const bool hasLastMove = values.size() == boardsize * boardsize + 2;
+    if (!hasLastMove && values.size() != boardsize * boardsize) return false;
+    const int offset = hasLastMove ? 2 : 0;
+    if (hasLastMove && (values[0] < -1 || values[0] >= boardsize ||
+                        values[1] < -1 || values[1] >= boardsize)) return false;
+    for (size_t i = offset; i < values.size(); ++i) {
+        if (values[i] < -1 || values[i] > 1) return false;
+    }
+    resetdata();
+    matchStart.hasSnapshot = true;
+    _turn = matchStart.xTurn = turn;
+    if (hasLastMove) {
+        _lastRow = values[0];
+        _lastCol = values[1];
+        matchStart.lastMove = {_lastRow, _lastCol};
     }
     for (int i = 0; i < boardsize; i++)
         for (int j = 0; j < boardsize; j++) {
-            int v = 0;
-            // File hỏng / không phải file lưu: dừng lại, không nạp dữ liệu rác lên bàn cờ
-            if (!(inFile >> v) || v < -1 || v > 1) { resetdata(); return false; }
-            _a[i][j].c = v;
+            _a[i][j].c = matchStart.board[i][j] = values[offset + i * boardsize + j];
         }
     _botDiff = -1;
     return true;
@@ -244,6 +274,9 @@ bool loadGameData(const string& filename) {
     else {
         int size = 12, mode = -1, c1 = 0, c2 = 1, timeLimit = 15, block2 = 1;
         int skip = 0;
+        bool hasMoves = false;
+        MatchStart base;
+        bool occupied[MAX_BOARD][MAX_BOARD] = {};
         vector<CellPos> moves;
         string key;
         while (inFile >> key) {
@@ -253,28 +286,48 @@ bool loadGameData(const string& filename) {
             else if (key == "time") inFile >> timeLimit;
             else if (key == "block2") inFile >> block2;
             else if (key == "series") inFile >> skip >> skip >> skip; // file lưu bản trước, bỏ qua
+            else if (key == "base") {
+                if (base.hasSnapshot || !(inFile >> base.xTurn >> base.lastMove.r >> base.lastMove.c) ||
+                    base.lastMove.r < -1 || base.lastMove.r >= boardsize ||
+                    base.lastMove.c < -1 || base.lastMove.c >= boardsize) return false;
+                base.hasSnapshot = true;
+                for (auto& row : base.board)
+                    for (int& stone : row)
+                        if (!(inFile >> stone) || stone < -1 || stone > 1) return false;
+            }
             else if (key == "moves") {
-                int n = 0;
-                inFile >> n;
-                for (int k = 0; k < n && inFile; k++) {
-                    CellPos m;
-                    inFile >> m.r >> m.c;
+                int n;
+                if (hasMoves || !(inFile >> n) || n < 0 || n > boardsize * boardsize) return false;
+                hasMoves = true;
+                for (int k = 0; k < n; k++) {
+                    CellPos m{};
+                    if (!(inFile >> m.r >> m.c) || m.r < 0 || m.r >= boardsize ||
+                        m.c < 0 || m.c >= boardsize || occupied[m.r][m.c]) return false;
+                    occupied[m.r][m.c] = true;
                     moves.push_back(m);
                 }
             }
+            else return false;
+            if (!inFile) return false;
         }
-        if (size != boardsize) return false; // Chỉ hỗ trợ bàn 12x12
+        if (!hasMoves || size != boardsize || inFile.bad()) return false;
+        for (const CellPos& move : moves)
+            if (base.board[move.r][move.c] != 0) return false;
         resetdata();
+        matchStart = base;
+        for (int r = 0; r < boardsize; ++r)
+            for (int c = 0; c < boardsize; ++c)
+                _a[r][c].c = matchStart.board[r][c];
+        refreshLastMove();
         _botDiff = (mode >= -1 && mode <= 2) ? mode : -1;
         _player1Char = (c1 >= 0 && c1 < TOTAL_CHARS) ? c1 : 0;
         _player2Char = (c2 >= 0 && c2 < TOTAL_CHARS) ? c2 : 1;
         _turnTimeLimit = timeLimit;
         _block2ends = (block2 != 0);
         for (const CellPos& m : moves) {
-            if (m.r < 0 || m.r >= boardsize || m.c < 0 || m.c >= boardsize || _a[m.r][m.c].c != 0) break;
-            placeRaw(m.r, m.c, (_moveHistory.size() % 2 == 0) ? 1 : -1);
+            placeRaw(m.r, m.c, StoneForMove(_moveHistory.size()));
         }
-        _turn = (_moveHistory.size() % 2 == 0);
+        _turn = StoneForMove(_moveHistory.size()) == 1;
         _lastPlaceTime = 0.0;
     }
     inFile.close();
