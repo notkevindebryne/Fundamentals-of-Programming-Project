@@ -1,6 +1,7 @@
 ﻿#include "MusicPlayer.h"
 #include "View.h"
 #include "PixelFx.h"
+#include "SoundEffect.h"
 
 // =====================================================================
 // MUSIC PLAYER - Cửa sổ nghe nhạc cổ điển (Retro Music Player)
@@ -282,6 +283,7 @@ void HandleMusicPlayerInput() {
         return;
     }
     if (CheckCollisionPointRec(m, btnPlay)) {
+        PlaySfxClick();
         MusicTogglePlayback();
         return;
     }

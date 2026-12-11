@@ -81,8 +81,38 @@ static int FitTextFontSize(const char* text, int maxSize, int minSize, int maxWi
 }
 
 void ToggleGameFullscreen() {
-    ToggleBorderlessWindowed();
-    _fullscreen = IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE);
+    static Vector2 windowedPosition;
+    static int windowedWidth;
+    static int windowedHeight;
+    static bool windowedWasMaximized;
+
+    if (_fullscreen) {
+        ClearWindowState(FLAG_WINDOW_UNDECORATED);
+        SetWindowPosition((int)windowedPosition.x, (int)windowedPosition.y);
+        SetWindowSize(windowedWidth, windowedHeight);
+        if (windowedWasMaximized) MaximizeWindow();
+        _fullscreen = false;
+        return;
+    }
+
+    const int monitor = GetCurrentMonitor();
+    if (monitor < 0 || monitor >= GetMonitorCount()) return;
+    const int width = GetMonitorWidth(monitor);
+    const int height = GetMonitorHeight(monitor);
+    if (width <= 0 || height <= 0) return;
+    const Vector2 position = GetMonitorPosition(monitor);
+
+    windowedWasMaximized = IsWindowMaximized();
+    if (windowedWasMaximized) RestoreWindow();
+    windowedPosition = GetWindowPosition();
+    windowedWidth = GetScreenWidth();
+    windowedHeight = GetScreenHeight();
+
+    // Giữ cửa sổ GLFW ở chế độ cửa sổ khi đang quay màn hình.
+    SetWindowState(FLAG_WINDOW_UNDECORATED);
+    SetWindowPosition((int)position.x, (int)position.y);
+    SetWindowSize(width, height);
+    _fullscreen = true;
 }
 
 static Camera2D gameCam = { 0 };
@@ -202,12 +232,21 @@ void LoadGameAssets() {
         int* cps = LoadCodepoints(chars.c_str(), &count);
         fontPixel = LoadFontEx("assets/VT323-Regular.ttf", 64, cps, count);
         UnloadCodepoints(cps);
-        if (fontPixel.texture.id == 0 || fontPixel.glyphCount <= 1) {
+        const Font defaultFont = GetFontDefault();
+        if (!IsFontValid(fontPixel) || fontPixel.texture.id == 0 ||
+            fontPixel.texture.id == defaultFont.texture.id) {
+            UnloadFont(fontPixel);
             TraceLog(LOG_WARNING, "Khong nap duoc VT323, dung PressStart2P");
             fontPixel = LoadFontEx("assets/PressStart2P-Regular.ttf", 16, 0, 0);
         }
-        GenTextureMipmaps(&fontPixel.texture);
-        SetTextureFilter(fontPixel.texture, TEXTURE_FILTER_TRILINEAR);
+        if (!IsFontValid(fontPixel) || fontPixel.texture.id == 0) {
+            UnloadFont(fontPixel);
+            fontPixel = defaultFont;
+        }
+        if (fontPixel.texture.id != defaultFont.texture.id) {
+            GenTextureMipmaps(&fontPixel.texture);
+            SetTextureFilter(fontPixel.texture, TEXTURE_FILTER_TRILINEAR);
+        }
     }
     DrawLoadingFrame(0.05f, Loc("Đang nạp phông chữ...", "Loading fonts..."));
 
@@ -1216,9 +1255,9 @@ void settingscreen() {
     int dirtyFrames = 0; // gom nhiều thay đổi (kéo thanh trượt) rồi mới ghi file
     while (!WindowShouldClose()) {
         if (!mouseReady && !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) mouseReady = true;
-        Vector2 mouse = GetGameMousePosition();
         bool click = mouseReady && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
         bool changed = false;
+        bool toggleFullscreen = false;
 
         GameBeginDrawing();
         DrawBackgroundCover(texMainBackground);
@@ -1264,14 +1303,13 @@ void settingscreen() {
             DrawSettingLabel(Loc("Hiệu ứng", "Effects"), TextFormat("%d%%", gSfxVol), 272);
             int sv = PixelSlider({ 430, 284, 235, 14 }, gSfxVol, 102);
             if (sv != gSfxVol) { gSfxVol = sv; changed = true; }
-            if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, { 424, 270, 247, 40 })) PlaySfxPlace(); // nghe thử
 
             DrawText(Loc("Nhạc phát từ mục Âm Nhạc ở menu chính.", "Pick songs from Music in the main menu."), 290, 350, 10, Color{ 200, 175, 145, 255 });
             if (!_sound) DrawText(Loc("Đang tắt tiếng - bật Âm thanh để nghe.", "Muted - turn Sound on to hear."), 290, 372, 10, Color{ 255, 150, 120, 255 });
         }
         else {
             DrawSettingLabel(Loc("Toàn màn hình", "Fullscreen"), Loc("Hoặc kéo giãn cửa sổ tùy ý", "Or resize the window freely"), 148);
-            if (PixelToggle({ (float)ctrlX, 150, 84, 30 }, _fullscreen) && click) { PlaySfxClick(); ToggleGameFullscreen(); changed = true; }
+            toggleFullscreen = PixelToggle({ (float)ctrlX, 150, 84, 30 }, _fullscreen) && click;
 
             DrawSettingLabel(Loc("Rung màn hình", "Screen shake"), Loc("Khi thắng / đầu hàng", "On win / resign"), 204);
             if (PixelToggle({ (float)ctrlX, 206, 84, 30 }, gShakeOn) && click) { PlaySfxClick(); gShakeOn = !gShakeOn; changed = true; if (gShakeOn) FxShake(0.4f); }
@@ -1288,6 +1326,12 @@ void settingscreen() {
 
         GameEndDrawing();
 
+        if (toggleFullscreen) {
+            PlaySfxClick();
+            const bool wasFullscreen = _fullscreen;
+            ToggleGameFullscreen();
+            if (wasFullscreen != _fullscreen) changed = true;
+        }
         if (IsKeyPressed(KEY_TAB)) { PlaySfxClick(); tab = (tab + 1) % 3; }
         if (changed) dirtyFrames = 20;
         if (dirtyFrames > 0 && --dirtyFrames == 0) SaveSettings();

@@ -1,26 +1,44 @@
-﻿#include "config.h"
+﻿#define WIN32_LEAN_AND_MEAN
+#define NOGDI
+#define NOUSER
+#define NOMINMAX
+#include <windows.h>
+
+#include <filesystem>
+
+#include "config.h"
 #include "View.h"
 #include "SoundEffect.h"
 #include "Settings.h"
 #include "Bot.h"
 #include "PixelFx.h"
 
-// Chạy exe từ bất kỳ đâu (double-click trong x64\Debug, lối tắt...) vẫn tìm thấy
-// thư mục assets: dò ngược lên tối đa 5 cấp từ thư mục chứa exe.
-static void UseProjectFolder() {
-    if (DirectoryExists("assets")) return;
-    string dir = GetApplicationDirectory();
-    for (int up = 0; up < 5 && !dir.empty(); up++) {
-        if (DirectoryExists((dir + "assets").c_str())) { ChangeDirectory(dir.c_str()); return; }
-        if (dir.back() == '\\' || dir.back() == '/') dir.pop_back();
-        size_t cut = dir.find_last_of("\\/");
-        if (cut == string::npos) break;
-        dir = dir.substr(0, cut + 1);
+// Dùng đường dẫn UTF-16 của exe để tìm assets kể cả trong thư mục có dấu.
+static bool UseProjectFolder() {
+    namespace fs = std::filesystem;
+    std::wstring executable(32768, L'\0');
+    const DWORD length = GetModuleFileNameW(nullptr, executable.data(),
+                                           static_cast<DWORD>(executable.size()));
+    std::error_code error;
+    if (length > 0 && length < executable.size()) {
+        executable.resize(length);
+        for (fs::path folder = fs::path(executable).parent_path(); !folder.empty();) {
+            if (fs::is_directory(folder / L"assets", error)) {
+                fs::current_path(folder, error);
+                if (!error) return true;
+            }
+            if (folder == folder.root_path()) break;
+            folder = folder.parent_path();
+        }
     }
+    return fs::is_directory(L"assets", error);
 }
 
 int main() {
-    UseProjectFolder();
+    if (!UseProjectFolder()) {
+        std::cerr << "Caro game could not find its assets directory. Extract the entire ZIP before running.\n";
+        return EXIT_FAILURE;
+    }
     LogInit();
 
     // Cửa sổ co giãn được (camera tự giữ tỉ lệ 16:9), đồng bộ dọc chống xé hình
@@ -39,6 +57,7 @@ int main() {
     LoadSoundEffects();
     LoadStats();
     AchLoad();
+    LogInfo("Da nap xong tai nguyen, mo menu chinh");
 
     if (LogPrevSessionCrashed() && FileExists(SAVE_DIR "/autosave.txt")) {
         ShowToast(Loc("Lần trước game tắt đột ngột - ván dở đã được tự lưu (Tải Game)",
